@@ -968,14 +968,17 @@ class ProjectListWidget(Gtk.Box):
         self.project_manager = project_manager
         self.set_vexpand(True)
 
+        # ID do projeto aberto no editor (recebe a bolinha de acento)
+        self._active_project_id = None
+
         # Search entry
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text(_("Pesquisar projetos..."))
         self.search_entry.set_hexpand(False)
-        self.search_entry.set_margin_top(10)
-        self.search_entry.set_margin_bottom(5)
-        self.search_entry.set_margin_start(25)
-        self.search_entry.set_margin_end(25)
+        self.search_entry.set_margin_top(2)
+        self.search_entry.set_margin_bottom(6)
+        self.search_entry.set_margin_start(12)
+        self.search_entry.set_margin_end(12)
         self.search_entry.connect('search-changed', self._on_search_changed)
         self.append(self.search_entry)
 
@@ -987,6 +990,7 @@ class ProjectListWidget(Gtk.Box):
         # Project list
         self.project_list = Gtk.ListBox()
         self.project_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.project_list.add_css_class("tac-project-list")
         self.project_list.connect('row-activated', self._on_project_activated)
         self.project_list.set_filter_func(self._filter_projects)
 
@@ -1033,10 +1037,25 @@ class ProjectListWidget(Gtk.Box):
         """Create a row for a project"""
         row = Gtk.ListBoxRow()
         row.project_info = project_info
+        row.add_css_class("tac-project-row")
+
+        # Linha: [bolinha] [nome/estatísticas]
+        # O espaço da bolinha é reservado em todas as linhas para que os
+        # nomes não "pulem" quando o projeto ativo muda.
+        outer_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        outer_box.set_margin_start(6)
+
+        active_dot = Gtk.Box()
+        active_dot.add_css_class("tac-active-dot")
+        active_dot.set_valign(Gtk.Align.START)
+        active_dot.set_halign(Gtk.Align.CENTER)
+        active_dot.set_margin_top(14)  # centraliza na linha do nome
+        outer_box.append(active_dot)
+        row.active_dot = active_dot
 
         # Main box
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_margin_start(12)
+        box.set_hexpand(True)
         box.set_margin_end(12)
         box.set_margin_top(8)
         box.set_margin_bottom(8)
@@ -1117,8 +1136,32 @@ class ProjectListWidget(Gtk.Box):
         hover_controller.connect('leave', lambda c: actions_box.set_visible(False))
         row.add_controller(hover_controller)
 
-        row.set_child(box)
+        outer_box.append(box)
+        row.set_child(outer_box)
+        self._apply_active_state(row)
         return row
+
+    def set_active_project(self, project_id):
+        """Marca o projeto aberto no editor (None = nenhum)"""
+        self._active_project_id = project_id
+        child = self.project_list.get_first_child()
+        while child:
+            if hasattr(child, 'active_dot'):
+                self._apply_active_state(child)
+            child = child.get_next_sibling()
+
+    def _apply_active_state(self, row):
+        """Liga/desliga a bolinha pulsante de uma linha"""
+        is_active = (
+            self._active_project_id is not None
+            and row.project_info.get('id') == self._active_project_id
+        )
+        if is_active:
+            row.active_dot.add_css_class("active")
+            row.add_css_class("tac-active")
+        else:
+            row.active_dot.remove_css_class("active")
+            row.remove_css_class("tac-active")
 
     def _on_project_activated(self, listbox, row):
         """Handle project activation"""

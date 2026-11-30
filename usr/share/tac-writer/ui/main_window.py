@@ -27,6 +27,83 @@ import subprocess
 import tempfile
 
 
+# ---------------------------------------------------------------------------
+# Barra lateral flutuante + indicador de projeto ativo
+#
+# Usa apenas cores nomeadas do libadwaita (@sidebar_bg_color,
+# @accent_bg_color...), então acompanha claro/escuro, a cor de acento do
+# sistema e o esquema de cores personalizado do Tac (apply_color_scheme).
+# A animação some sozinha quando o usuário desativa animações no sistema
+# (gtk-enable-animations = false).
+# ---------------------------------------------------------------------------
+FLOATING_SIDEBAR_CSS = """
+/* Separador do Gtk.Paned invisível: a barra "flutua" sobre a janela */
+paned.tac-floating-paned > separator {
+    background: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    min-width: 8px;
+}
+
+.tac-floating-sidebar {
+    margin: 10px 0 10px 10px;
+    background-color: @sidebar_bg_color;
+    color: @sidebar_fg_color;
+    border-radius: 14px;
+    border: 1px solid alpha(currentColor, 0.07);
+    box-shadow: 0 1px 2px alpha(black, 0.06),
+                0 6px 20px alpha(black, 0.08);
+}
+
+.tac-floating-sidebar > headerbar {
+    background: transparent;
+    box-shadow: none;
+    border: none;
+    min-height: 46px;
+}
+
+.tac-floating-sidebar list.tac-project-list {
+    background: transparent;
+    padding: 4px 0 8px 0;
+}
+
+.tac-floating-sidebar row.tac-project-row {
+    margin: 1px 8px;
+    border-radius: 10px;
+    background-color: transparent;
+    transition: background-color 150ms ease;
+}
+
+.tac-floating-sidebar row.tac-project-row:hover {
+    background-color: alpha(currentColor, 0.05);
+}
+
+.tac-floating-sidebar row.tac-project-row:selected,
+.tac-floating-sidebar row.tac-project-row.tac-active {
+    background-color: alpha(currentColor, 0.08);
+}
+
+/* Bolinha do projeto ativo (cor de acento, pulsante) */
+.tac-active-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 9999px;
+    background-color: transparent;
+}
+
+.tac-active-dot.active {
+    background-color: @accent_bg_color;
+    animation: tac-dot-pulse 1.8s ease-out infinite;
+}
+
+@keyframes tac-dot-pulse {
+    0%   { box-shadow: 0 0 0 0   alpha(@accent_bg_color, 0.55); }
+    70%  { box-shadow: 0 0 0 6px alpha(@accent_bg_color, 0.0);  }
+    100% { box-shadow: 0 0 0 0   alpha(@accent_bg_color, 0.0);  }
+}
+"""
 
 print("[DEBUG] main_window.py carregado de:", __file__)
 
@@ -353,9 +430,15 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _setup_sidebar(self):
         """Setup the sidebar"""
+        self._install_sidebar_css()
+
         sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         sidebar_box.set_size_request(200, -1)
-        sidebar_box.add_css_class("sidebar")
+        # Cartão flutuante arredondado; overflow HIDDEN recorta o conteúdo
+        # nos cantos (a sombra do próprio cartão continua visível)
+        sidebar_box.add_css_class("tac-floating-sidebar")
+        sidebar_box.set_overflow(Gtk.Overflow.HIDDEN)
+        self.paned.add_css_class("tac-floating-paned")
 
         # Sidebar header
         sidebar_header = Adw.HeaderBar()
@@ -381,6 +464,35 @@ class MainWindow(Adw.ApplicationWindow):
         self.paned.set_position(saved_pos)
 
         self.sidebar = sidebar_box
+
+    _sidebar_css_provider = None
+
+    @classmethod
+    def _install_sidebar_css(cls):
+        """Registra (uma única vez) o CSS da barra lateral flutuante"""
+        if cls._sidebar_css_provider is not None:
+            return
+        display = Gdk.Display.get_default()
+        if not display:
+            return
+        try:
+            provider = Gtk.CssProvider()
+            provider.load_from_data(FLOATING_SIDEBAR_CSS, -1)
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+            cls._sidebar_css_provider = provider
+        except Exception as e:
+            if os.environ.get('TAC_DEBUG'):
+                print(f"Não foi possível aplicar CSS da barra lateral: {e}")
+
+    def _sync_active_project_indicator(self):
+        """Mostra a bolinha pulsante ao lado do projeto aberto no editor"""
+        project_list = getattr(self, 'project_list', None)
+        if project_list is None:
+            return
+        project_id = self.current_project.id if self.current_project else None
+        project_list.set_active_project(project_id)
 
     def _setup_actions(self):
         """Setup window-specific actions"""
@@ -463,10 +575,17 @@ class MainWindow(Adw.ApplicationWindow):
         self.main_stack.set_visible_child_name("welcome")
         self._update_header_for_view("welcome")
 
+        # Nenhum projeto em edição: apaga a bolinha
+        project_list = getattr(self, 'project_list', None)
+        if project_list is not None:
+            project_list.set_active_project(None)
+
     def _show_editor_view(self):
         """Show the editor view"""
         if not self.current_project:
             return
+
+        self._sync_active_project_indicator()
 
         # Remove existing editor view if any
         editor_page = self.main_stack.get_child_by_name("editor")
@@ -3253,6 +3372,8 @@ class MainWindow(Adw.ApplicationWindow):
         """Show editor view with optimizations"""
         if not self.current_project:
             return
+
+        self._sync_active_project_indicator()
         
         # Check if editor view already exists
         editor_page = self.main_stack.get_child_by_name("editor")
