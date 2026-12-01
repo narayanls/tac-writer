@@ -40,12 +40,16 @@
 
 A Técnica da Argumentação Contínua enfatiza parágrafos interconectados que se baseiam uns nos outros, tornando tópicos complexos mais fáceis de entender e argumentos mais convincentes.
 
-## Capturas de Tela
+## Apresentando a Interface
 
 *Interface principal de edição com estrutura de parágrafos*
-<img width="814" height="491" alt="tac-main-dark" src="https://github.com/user-attachments/assets/9cc684f7-bae6-420e-b7e8-b8815e79e484" />
 
-<img width="814" height="491" alt="tac-main-light" src="https://github.com/user-attachments/assets/47904bf0-0f8f-472c-991a-2f93a853e21a" />
+
+
+https://github.com/user-attachments/assets/3fa50a92-9bff-41e8-b290-30458d0c5150
+
+
+
 
 
 ----------------------
