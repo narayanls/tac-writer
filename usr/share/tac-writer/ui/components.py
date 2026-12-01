@@ -8,6 +8,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 
 import re
+import math
 
 from gi.repository import Gtk, Adw, GObject, Gdk, GLib, Gio, Pango, Graphene, Gsk
 from datetime import datetime
@@ -801,25 +802,47 @@ class SpellCheckHelper:
 
 
 class AnimatedPencil(Gtk.Widget):
-    """Lápis da tela inicial "escrevendo" uma linha cursiva.
+    """Lápis da tela inicial escrevendo "tac" em letra cursiva.
 
-    Ciclo: escreve -> levanta -> a linha some e o lápis volta -> pausa.
-    Desenha o mesmo ícone simbólico de antes (na cor do texto) e a linha
-    na cor de acento. Só anima enquanto está visível (mapeado) e respeita
-    a preferência do sistema de desativar animações.
+    Ciclo: escreve t-a-c num traço contínuo -> levanta e corta o "t" ->
+    pausa mostrando a palavra -> a palavra some e o lápis volta.
+    O lápis é o mesmo ícone simbólico de antes (cor do texto) e a escrita
+    usa a cor de acento. Só anima enquanto está visível e respeita a
+    preferência do sistema de desativar animações (nesse caso mostra a
+    palavra pronta, parada).
     """
 
     __gtype_name__ = 'TacAnimatedPencil'
 
     ICON_NAME = 'tac-document-edit-symbolic'
-    WIDTH, HEIGHT = 260, 124
+    WIDTH, HEIGHT = 290, 162
     PENCIL_SIZE = 88
     # Ponta do lápis dentro do ícone (coordenadas do SVG de 16x16)
     TIP = (1.0 / 16.0, 15.0 / 16.0)
 
-    # Linha do tempo do ciclo (segundos)
-    WRITE, HOLD, RETURN, REST = 2.4, 0.6, 0.6, 0.6
-    CYCLE = WRITE + HOLD + RETURN + REST
+    # "tac" cursivo — unidades: altura-x = 1, linha de base y = 0.
+    # Pontos repetidos geram cantos vivos (topo do t, do a e do c).
+    WORD_MAIN = (
+        (-0.12, 0.04), (0.10, 0.50), (0.27, 1.15), (0.36, 1.60), (0.36, 1.60),
+        (0.31, 1.15), (0.27, 0.60), (0.27, 0.22),
+        (0.36, 0.01), (0.56, 0.03), (0.74, 0.36), (0.90, 0.74),
+        (1.08, 0.91), (1.30, 0.87), (1.30, 0.87),
+        (1.10, 0.90), (0.94, 0.72), (0.89, 0.36), (0.99, 0.06),
+        (1.17, 0.00), (1.32, 0.18), (1.40, 0.55), (1.43, 0.92), (1.43, 0.92),
+        (1.42, 0.55), (1.43, 0.16), (1.53, 0.00),
+        (1.64, 0.20), (1.70, 0.56), (1.78, 0.86),
+        (1.90, 0.95), (1.98, 0.86), (1.98, 0.86),
+        (1.85, 0.92), (1.70, 0.80), (1.63, 0.50), (1.65, 0.17),
+        (1.79, 0.00), (1.98, 0.03), (2.17, 0.26),
+    )
+    WORD_CROSS = ((0.04, 1.00), (0.32, 1.06), (0.64, 1.11))
+    WORD_SLANT = 0.14      # inclinação para a direita
+    WORD_SCALE = 40.0      # px por altura-x
+    WORD_ORIGIN = (0.0, 148.0)   # x é recalculado para centralizar a palavra
+
+    # Linha do tempo (segundos)
+    T_WRITE, T_TO_CROSS, T_CROSS, T_HOLD, T_RETURN, T_REST = 2.3, 0.35, 0.3, 0.9, 0.6, 0.45
+    CYCLE = T_WRITE + T_TO_CROSS + T_CROSS + T_HOLD + T_RETURN + T_REST
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -829,7 +852,9 @@ class AnimatedPencil(Gtk.Widget):
         self._start_time = None
         self._phase = 0.0
         self._icon_cache = {}
-        self._points = self._build_stroke()
+        self._main = self._build_path(self.WORD_MAIN)
+        self._cross = self._build_path(self.WORD_CROSS)
+        self._center_word()
         self.connect('map', self._on_map)
         self.connect('unmap', self._on_unmap)
 
@@ -842,34 +867,64 @@ class AnimatedPencil(Gtk.Widget):
         self.connect('destroy', self._on_destroy)
 
     # ---- traçado -------------------------------------------------------
-    def _build_stroke(self, samples=260):
-        """Linha cursiva (laçadas de tamanho variável, como uma escrita à mão)"""
+    def _build_path(self, control_points, samples_per_seg=14):
+        """Curva Catmull-Rom pelos pontos -> lista de pontos e comprimentos"""
         import math
-        x0, length, base = 30.0, 128.0, self.HEIGHT - 14.0
-        loops, radius = 6, 7.0
-        points = []
-        for i in range(samples + 1):
-            t = i / samples
-            amp = radius * (0.75 + 0.25 * math.sin(3.3 * math.pi * t + 0.6))
-            angle = 2.0 * math.pi * loops * t
-            x = x0 + length * t - amp * math.sin(angle)
-            y = base - amp * 1.15 * (1.0 - math.cos(angle)) + 2.0 * math.sin(1.7 * math.pi * t)
-            points.append((x, y))
-        return points
+        ox, oy = self.WORD_ORIGIN
+        sc, sl = self.WORD_SCALE, self.WORD_SLANT
+        pts = [(ox + (x + sl * y) * sc, oy - y * sc) for x, y in control_points]
+        ext = [pts[0]] + pts + [pts[-1]]
+        curve = []
+        for i in range(1, len(ext) - 2):
+            p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+            for k in range(samples_per_seg):
+                t = k / samples_per_seg
+                t2, t3 = t * t, t * t * t
+                curve.append(tuple(
+                    0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t
+                           + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
+                           + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)
+                    for j in (0, 1)))
+        curve.append(pts[-1])
+        lengths = [0.0]
+        for (x1, y1), (x2, y2) in zip(curve, curve[1:]):
+            lengths.append(lengths[-1] + math.hypot(x2 - x1, y2 - y1))
+        return curve, lengths
 
-    def _point_at(self, progress):
-        idx = progress * (len(self._points) - 1)
-        i = int(idx)
-        if i >= len(self._points) - 1:
-            return self._points[-1]
-        f = idx - i
-        (x1, y1), (x2, y2) = self._points[i], self._points[i + 1]
-        return (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)
+    def _center_word(self):
+        """Desloca o traço para a palavra ficar centralizada no widget
+        (e, portanto, alinhada ao título abaixo dela)"""
+        xs = [x for x, _ in self._main[0] + self._cross[0]]
+        dx = self.WIDTH / 2.0 - (min(xs) + max(xs)) / 2.0
+        self._main = ([(x + dx, y) for x, y in self._main[0]], self._main[1])
+        self._cross = ([(x + dx, y) for x, y in self._cross[0]], self._cross[1])
+
+    @staticmethod
+    def _partial(path, fraction):
+        """Pedaço inicial do traço (por comprimento) e o ponto final"""
+        curve, lengths = path
+        if fraction >= 1.0:
+            return curve, curve[-1]
+        target = max(0.0, fraction) * lengths[-1]
+        i = 1
+        while i < len(lengths) and lengths[i] < target:
+            i += 1
+        if i >= len(lengths):
+            return curve, curve[-1]
+        seg = lengths[i] - lengths[i - 1] or 1.0
+        f = (target - lengths[i - 1]) / seg
+        (x1, y1), (x2, y2) = curve[i - 1], curve[i]
+        end = (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)
+        return curve[:i] + [end], end
 
     @staticmethod
     def _ease(t):
         t = max(0.0, min(1.0, t))
         return t * t * (3.0 - 2.0 * t)
+
+    @staticmethod
+    def _lerp(a, b, t):
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
 
     # ---- ciclo de vida -------------------------------------------------
     def _animations_enabled(self):
@@ -895,7 +950,7 @@ class AnimatedPencil(Gtk.Widget):
                 self._on_map(self)
         else:
             self._on_unmap(self)
-            self.queue_draw()   # volta ao lápis parado
+            self.queue_draw()   # volta à imagem parada
 
     def _on_destroy(self, widget):
         if self._settings is not None and self._settings_handler:
@@ -935,32 +990,47 @@ class AnimatedPencil(Gtk.Widget):
         return self._icon_cache[key]
 
     def _state(self):
-        """Retorna (progresso da linha, opacidade da linha, ponta x, ponta y, rotação)"""
-        import math
-        t = self._phase
+        """(fração do traço principal, fração do corte, opacidade, ponta, rotação)"""
+        main_end = self._main[0][-1]
+        cross_start, cross_end = self._cross[0][0], self._cross[0][-1]
+        rest = self._lerp(main_end, (main_end[0] + 6.0, main_end[1] - 10.0), 1.0)
+        start = self._main[0][0]
+
         if not self._tick_id:
-            # Sem animação: lápis parado, como o ícone original
-            return 0.0, 0.0, 30.0, self.HEIGHT - 14.0, 0.0
-        if t < self.WRITE:
-            p = self._ease(t / self.WRITE)
-            x, y = self._point_at(p)
-            return p, 1.0, x, y, 5.0 * math.sin(2.0 * math.pi * 6 * p)
-        t -= self.WRITE
-        if t < self.HOLD:
-            lift = 8.0 * self._ease(t / self.HOLD)
-            x, y = self._point_at(1.0)
-            return 1.0, 1.0, x + lift * 0.4, y - lift, -4.0 * self._ease(t / self.HOLD)
-        t -= self.HOLD
-        x_end, y_end = self._point_at(1.0)
-        x_start, y_start = self._point_at(0.0)
-        if t < self.RETURN:
-            q = self._ease(t / self.RETURN)
-            x = x_end + 3.2 + (x_start - x_end - 3.2) * q
-            y = (y_end - 8.0) + (y_start - (y_end - 8.0)) * q
-            return 1.0, 1.0 - q, x, y, -4.0 * (1.0 - q)
-        t -= self.RETURN
-        bob = 1.5 * math.sin(2.0 * math.pi * t / self.REST)
-        return 0.0, 0.0, x_start, y_start - bob, 0.0
+            # Sem animação: palavra pronta, lápis parado ao lado
+            return 1.0, 1.0, 1.0, rest, -4.0
+
+        t = self._phase
+        if t < self.T_WRITE:
+            f = t / self.T_WRITE
+            _, tip = self._partial(self._main, f)
+            # leve balanço da mão conforme a altura da ponta
+            angle = 4.0 * ((self.WORD_ORIGIN[1] - tip[1]) / self.WORD_SCALE - 0.5)
+            return f, 0.0, 1.0, tip, angle
+        t -= self.T_WRITE
+        if t < self.T_TO_CROSS:
+            q = self._ease(t / self.T_TO_CROSS)
+            tip = self._lerp(main_end, cross_start, q)
+            tip = (tip[0], tip[1] - 14.0 * math.sin(math.pi * q))   # levanta no caminho
+            return 1.0, 0.0, 1.0, tip, -3.0 * math.sin(math.pi * q)
+        t -= self.T_TO_CROSS
+        if t < self.T_CROSS:
+            f = self._ease(t / self.T_CROSS)
+            _, tip = self._partial(self._cross, f)
+            return 1.0, f, 1.0, tip, 2.0
+        t -= self.T_CROSS
+        if t < self.T_HOLD:
+            q = self._ease(min(1.0, t / 0.4))
+            return 1.0, 1.0, 1.0, self._lerp(cross_end, rest, q), -4.0 * q
+        t -= self.T_HOLD
+        if t < self.T_RETURN:
+            q = self._ease(t / self.T_RETURN)
+            tip = self._lerp(rest, start, q)
+            tip = (tip[0], tip[1] - 10.0 * math.sin(math.pi * q))
+            return 1.0, 1.0, 1.0 - q, tip, -4.0 * (1.0 - q)
+        t -= self.T_RETURN
+        bob = 1.5 * math.sin(2.0 * math.pi * t / self.T_REST)
+        return 0.0, 0.0, 0.0, (start[0], start[1] - bob), 0.0
 
     def _draw_stroke(self, snapshot, points, color, width=2.6):
         """Desenha a linha: Gsk (GTK >= 4.14) > cairo > pontinhos"""
@@ -1004,16 +1074,22 @@ class AnimatedPencil(Gtk.Widget):
             snapshot.pop()
 
     def do_snapshot(self, snapshot):
-        progress, stroke_alpha, tip_x, tip_y, angle = self._state()
+        main_f, cross_f, alpha, tip, angle = self._state()
         fg, accent = self._colors()
 
-        # Linha escrita
-        if progress > 0.0 and stroke_alpha > 0.0:
+        # Escrita
+        if alpha > 0.0:
             color = Gdk.RGBA()
             color.red, color.green, color.blue = accent.red, accent.green, accent.blue
-            color.alpha = accent.alpha * 0.9 * stroke_alpha
-            last = max(1, int(progress * (len(self._points) - 1)))
-            self._draw_stroke(snapshot, self._points[:last + 1], color)
+            color.alpha = accent.alpha * 0.92 * alpha
+            if main_f > 0.0:
+                points, _ = self._partial(self._main, main_f)
+                if len(points) > 1:
+                    self._draw_stroke(snapshot, points, color)
+            if cross_f > 0.0:
+                points, _ = self._partial(self._cross, cross_f)
+                if len(points) > 1:
+                    self._draw_stroke(snapshot, points, color)
 
         # Lápis (girando levemente em torno da ponta)
         icon = self._icon()
@@ -1021,7 +1097,7 @@ class AnimatedPencil(Gtk.Widget):
             return
         size = self.PENCIL_SIZE
         snapshot.save()
-        snapshot.translate(Graphene.Point().init(tip_x, tip_y))
+        snapshot.translate(Graphene.Point().init(tip[0], tip[1]))
         if angle:
             snapshot.rotate(angle)
         snapshot.translate(Graphene.Point().init(-self.TIP[0] * size, -self.TIP[1] * size))

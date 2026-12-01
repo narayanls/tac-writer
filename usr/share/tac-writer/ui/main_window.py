@@ -104,6 +104,31 @@ paned.tac-floating-paned > separator {
     100% { box-shadow: 0 0 0 0   alpha(@accent_bg_color, 0.0);  }
 }
 
+/* Botões de destaque (suggested-action): no hover o botão "se inverte" em
+   um botão contornado — fundo na cor da janela, texto e anel de brilho na
+   cor de acento. Evita o preto puro com acentos claros e o contraste ruim
+   do hover padrão do Adwaita. Cores nomeadas: vale para o tema do sistema
+   e para o esquema personalizado. */
+button.suggested-action {
+    transition: background-color 160ms ease, color 160ms ease,
+                box-shadow 160ms ease;
+}
+button.suggested-action:hover {
+    background-color: @window_bg_color;
+    background-image: none;
+    color: @accent_bg_color;
+    box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.55),
+                0 0 10px alpha(@accent_bg_color, 0.35);
+}
+button.suggested-action:active,
+button.suggested-action:checked {
+    background-color: @window_bg_color;
+    background-image: none;
+    color: @accent_bg_color;
+    box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.75),
+                0 0 12px alpha(@accent_bg_color, 0.45);
+}
+
 /* Botão "Novo projeto" no topo da barra lateral */
 menubutton.tac-new-project-button > button {
     background-color: alpha(@accent_bg_color, 0.12);
@@ -3787,7 +3812,40 @@ class MainWindow(Adw.ApplicationWindow):
         harmonic_red = self._mix_colors(base_red, bg, 0.3)
         harmonic_yellow = self._mix_colors(base_yellow, bg, 0.3)
 
-        css = f"""
+        # libadwaita >= 1.6 (GTK >= 4.16) usa variáveis CSS para as cores,
+        # e a cor de acento do sistema chega por elas. Redefinir só as cores
+        # nomeadas (@define-color) não troca o acento nessas versões, então
+        # as variáveis também são declaradas. Em GTK mais antigo o bloco é
+        # omitido (o parser não conhece variáveis e emitiria avisos).
+        css_vars = ""
+        if (Gtk.get_major_version(), Gtk.get_minor_version()) >= (4, 16):
+            css_vars = f"""
+            :root {{
+                --window-bg-color: {bg};
+                --window-fg-color: {font};
+                --view-bg-color: {view_bg};
+                --view-fg-color: {font};
+                --headerbar-bg-color: {headerbar_bg};
+                --headerbar-fg-color: {font};
+                --card-bg-color: {card_bg};
+                --card-fg-color: {font};
+                --dialog-bg-color: {dialog_bg};
+                --dialog-fg-color: {font};
+                --popover-bg-color: {popover_bg};
+                --popover-fg-color: {font};
+                --sidebar-bg-color: {sidebar_bg};
+                --sidebar-fg-color: {font};
+                --accent-bg-color: {accent};
+                --accent-fg-color: {accent_fg};
+                --accent-color: {accent};
+                --destructive-bg-color: {harmonic_red};
+                --destructive-color: {harmonic_red};
+                --warning-bg-color: {harmonic_yellow};
+                --warning-color: {harmonic_yellow};
+            }}
+            """
+
+        css = css_vars + f"""
             @define-color window_bg_color {bg};
             @define-color window_fg_color {font};
             @define-color view_bg_color {view_bg};
@@ -3811,13 +3869,37 @@ class MainWindow(Adw.ApplicationWindow):
             @define-color destructive_bg_color {harmonic_red};
             @define-color warning_color {harmonic_yellow};
             @define-color warning_bg_color {harmonic_yellow};
+
+            /* Hover dos botões de destaque com as cores do esquema (valores
+               fixos: independem de como o libadwaita resolve o acento) */
+            button.suggested-action:hover {{
+                background-color: {bg};
+                background-image: none;
+                color: {accent};
+                box-shadow: 0 0 0 2px alpha({accent}, 0.55),
+                            0 0 10px alpha({accent}, 0.35);
+            }}
+            button.suggested-action:active,
+            button.suggested-action:checked {{
+                background-color: {bg};
+                background-image: none;
+                color: {accent};
+                box-shadow: 0 0 0 2px alpha({accent}, 0.75),
+                            0 0 12px alpha({accent}, 0.45);
+            }}
+
         """
 
         self._color_scheme_provider.load_from_data(css, -1)
+        # Prioridade acima de USER: o gtk.css do usuário (~/.config/gtk-4.0,
+        # gerado p.ex. pelo KDE ou por ferramentas de tema) entra em USER e
+        # pode redefinir --accent-bg-color. Como o esquema foi escolhido
+        # explicitamente no app, ele precisa vencer; desligado, o tema do
+        # sistema volta a valer normalmente.
         Gtk.StyleContext.add_provider_for_display(
             display,
             self._color_scheme_provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            Gtk.STYLE_PROVIDER_PRIORITY_USER + 1,
         )
 
     @staticmethod
