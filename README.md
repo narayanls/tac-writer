@@ -26,11 +26,11 @@
 <details>
 <summary>📊 Métricas de Download</summary>
 
-![Linux RPM](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/tac-writer-1.6.0_1-1.x86_64.rpm?style=flat-square&label=Linux+RPM&color=E95420)
-![Linux DEB](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/tac-writer_1.6.0-1_amd64.deb?style=flat-square&label=Linux+DEB&color=E95420)
+![Linux RPM](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/tac-writer-1.6.0_2-1.x86_64.rpm?style=flat-square&label=Linux+RPM&color=E95420)
+![Linux DEB](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/tac-writer_1.6.0-2_amd64.deb?style=flat-square&label=Linux+DEB&color=E95420)
 
-![Linux Flatpak](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/tac-writer-1.6.0-1.flatpak?style=flat-square&label=Flatpak&color=4A90D9)
-![Windows EXE](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/TacWriter-1.6.0-1-Setup-x64.exe?style=flat-square&label=Windows+EXE&color=0078D4)
+![Linux Flatpak](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/tac-writer-1.6.0-2.flatpak?style=flat-square&label=Flatpak&color=4A90D9)
+![Windows EXE](https://img.shields.io/github/downloads/narayanls/tac-writer/latest/TacWriter-1.6.0-2-Setup-x64.exe?style=flat-square&label=Windows+EXE&color=0078D4)
 
 </details>
 
@@ -44,10 +44,9 @@ A Técnica da Argumentação Contínua enfatiza parágrafos interconectados que 
 
 *Interface principal de edição com estrutura de parágrafos*
 
+<img width="942" height="1013" alt="Imagem colada (2)" src="https://github.com/user-attachments/assets/5327e8fc-9373-4c8f-b65c-2f1a61ef72e6" />
 
-
-https://github.com/user-attachments/assets/3fa50a92-9bff-41e8-b290-30458d0c5150
-
+<img width="942" height="1013" alt="Imagem colada" src="https://github.com/user-attachments/assets/29856849-24b6-42b3-b66c-30275e053ed6" />
 
 
 
