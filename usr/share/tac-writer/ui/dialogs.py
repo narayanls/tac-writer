@@ -86,6 +86,34 @@ def _apply_destructive_action_contrast_fix():
         background-color: #a51d2d;
         color: #ffffff;
     }
+
+    /* Botão de excluir compacto e redondo dentro de linhas de lista
+       (ex.: remover referência). Sem isso o botão ocupa a altura toda
+       da linha e vira um bloco vermelho. */
+    button.tac-row-delete {
+        min-width: 30px;
+        min-height: 30px;
+        padding: 0;
+        border-radius: 9999px;
+    }
+    button.tac-row-delete image {
+        -gtk-icon-size: 14px;
+    }
+    button.destructive-action.tac-row-delete:hover {
+        background-color: #a51d2d;
+    }
+
+    /* Ação destrutiva secundária: pílula pequena e centralizada
+       (ex.: desconectar conta do Dropbox) */
+    button.tac-compact-destructive {
+        min-height: 0;
+        padding: 6px 20px;
+        border-radius: 9999px;
+        font-weight: bold;
+    }
+    button.destructive-action.tac-compact-destructive:hover {
+        background-color: #a51d2d;
+    }
     """
     try:
         provider = Gtk.CssProvider()
@@ -2862,9 +2890,10 @@ class CloudSyncDialog(Adw.Window):
         
         # Logout button
         self.logout_button = Gtk.Button(label=_("Desconectar Conta"))
-        self.logout_button.add_css_class("flat")
         self.logout_button.add_css_class("destructive-action")
-        self.logout_button.set_margin_top(10)
+        self.logout_button.add_css_class("tac-compact-destructive")
+        self.logout_button.set_halign(Gtk.Align.CENTER)
+        self.logout_button.set_margin_top(14)
         self.logout_button.set_visible(False)
         self.logout_button.connect("clicked", self._on_logout_clicked)
         main_box.append(self.logout_button)
@@ -3297,8 +3326,9 @@ class ReferencesDialog(Adw.Window):
             # Delete Button
             del_btn = Gtk.Button()
             del_btn.set_icon_name("tac-user-trash-symbolic")
-            del_btn.add_css_class("flat")
             del_btn.add_css_class("destructive-action")
+            del_btn.add_css_class("tac-row-delete")
+            del_btn.set_valign(Gtk.Align.CENTER)
             del_btn.set_tooltip_text(_("Remover referência"))
             del_btn.connect("clicked", lambda b, r=ref: self._on_delete_clicked(r))
             

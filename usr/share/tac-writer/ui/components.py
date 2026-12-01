@@ -9,7 +9,7 @@ gi.require_version('Adw', '1')
 
 import re
 
-from gi.repository import Gtk, Adw, GObject, Gdk, GLib, Gio, Pango, Graphene
+from gi.repository import Gtk, Adw, GObject, Gdk, GLib, Gio, Pango, Graphene, Gsk
 from datetime import datetime
 
 from core.models import Paragraph, ParagraphType, DEFAULT_TEMPLATES
@@ -800,6 +800,238 @@ class SpellCheckHelper:
             checker.enabled = enabled
 
 
+class AnimatedPencil(Gtk.Widget):
+    """Lápis da tela inicial "escrevendo" uma linha cursiva.
+
+    Ciclo: escreve -> levanta -> a linha some e o lápis volta -> pausa.
+    Desenha o mesmo ícone simbólico de antes (na cor do texto) e a linha
+    na cor de acento. Só anima enquanto está visível (mapeado) e respeita
+    a preferência do sistema de desativar animações.
+    """
+
+    __gtype_name__ = 'TacAnimatedPencil'
+
+    ICON_NAME = 'tac-document-edit-symbolic'
+    WIDTH, HEIGHT = 260, 124
+    PENCIL_SIZE = 88
+    # Ponta do lápis dentro do ícone (coordenadas do SVG de 16x16)
+    TIP = (1.0 / 16.0, 15.0 / 16.0)
+
+    # Linha do tempo do ciclo (segundos)
+    WRITE, HOLD, RETURN, REST = 2.4, 0.6, 0.6, 0.6
+    CYCLE = WRITE + HOLD + RETURN + REST
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.set_size_request(self.WIDTH, self.HEIGHT)
+        self.set_halign(Gtk.Align.CENTER)
+        self._tick_id = 0
+        self._start_time = None
+        self._phase = 0.0
+        self._icon_cache = {}
+        self._points = self._build_stroke()
+        self.connect('map', self._on_map)
+        self.connect('unmap', self._on_unmap)
+
+        # Reage na hora se o usuário ligar/desligar animações no sistema
+        self._settings = Gtk.Settings.get_default()
+        self._settings_handler = None
+        if self._settings is not None:
+            self._settings_handler = self._settings.connect(
+                'notify::gtk-enable-animations', self._on_animation_setting_changed)
+        self.connect('destroy', self._on_destroy)
+
+    # ---- traçado -------------------------------------------------------
+    def _build_stroke(self, samples=260):
+        """Linha cursiva (laçadas de tamanho variável, como uma escrita à mão)"""
+        import math
+        x0, length, base = 30.0, 128.0, self.HEIGHT - 14.0
+        loops, radius = 6, 7.0
+        points = []
+        for i in range(samples + 1):
+            t = i / samples
+            amp = radius * (0.75 + 0.25 * math.sin(3.3 * math.pi * t + 0.6))
+            angle = 2.0 * math.pi * loops * t
+            x = x0 + length * t - amp * math.sin(angle)
+            y = base - amp * 1.15 * (1.0 - math.cos(angle)) + 2.0 * math.sin(1.7 * math.pi * t)
+            points.append((x, y))
+        return points
+
+    def _point_at(self, progress):
+        idx = progress * (len(self._points) - 1)
+        i = int(idx)
+        if i >= len(self._points) - 1:
+            return self._points[-1]
+        f = idx - i
+        (x1, y1), (x2, y2) = self._points[i], self._points[i + 1]
+        return (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)
+
+    @staticmethod
+    def _ease(t):
+        t = max(0.0, min(1.0, t))
+        return t * t * (3.0 - 2.0 * t)
+
+    # ---- ciclo de vida -------------------------------------------------
+    def _animations_enabled(self):
+        settings = Gtk.Settings.get_default()
+        try:
+            return settings is None or settings.props.gtk_enable_animations
+        except Exception:
+            return True
+
+    def _on_map(self, widget):
+        if self._animations_enabled() and not self._tick_id:
+            self._start_time = None
+            self._tick_id = self.add_tick_callback(self._on_tick)
+
+    def _on_unmap(self, widget):
+        if self._tick_id:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+
+    def _on_animation_setting_changed(self, settings, pspec):
+        if self._animations_enabled():
+            if self.get_mapped():
+                self._on_map(self)
+        else:
+            self._on_unmap(self)
+            self.queue_draw()   # volta ao lápis parado
+
+    def _on_destroy(self, widget):
+        if self._settings is not None and self._settings_handler:
+            self._settings.disconnect(self._settings_handler)
+            self._settings_handler = None
+
+    def _on_tick(self, widget, frame_clock):
+        now = frame_clock.get_frame_time() / 1_000_000.0
+        if self._start_time is None:
+            self._start_time = now
+        self._phase = (now - self._start_time) % self.CYCLE
+        self.queue_draw()
+        return GLib.SOURCE_CONTINUE
+
+    # ---- desenho -------------------------------------------------------
+    def _colors(self):
+        try:
+            fg = self.get_color()                     # GTK >= 4.10
+        except Exception:
+            fg = self.get_style_context().get_color()
+        accent = None
+        try:
+            found, rgba = self.get_style_context().lookup_color('accent_color')
+            if found:
+                accent = rgba
+        except Exception:
+            pass
+        return fg, accent or fg
+
+    def _icon(self):
+        scale = self.get_scale_factor()
+        key = (scale, self.get_direction())
+        if key not in self._icon_cache:
+            theme = Gtk.IconTheme.get_for_display(self.get_display())
+            self._icon_cache[key] = theme.lookup_icon(
+                self.ICON_NAME, None, self.PENCIL_SIZE, scale, self.get_direction(), 0)
+        return self._icon_cache[key]
+
+    def _state(self):
+        """Retorna (progresso da linha, opacidade da linha, ponta x, ponta y, rotação)"""
+        import math
+        t = self._phase
+        if not self._tick_id:
+            # Sem animação: lápis parado, como o ícone original
+            return 0.0, 0.0, 30.0, self.HEIGHT - 14.0, 0.0
+        if t < self.WRITE:
+            p = self._ease(t / self.WRITE)
+            x, y = self._point_at(p)
+            return p, 1.0, x, y, 5.0 * math.sin(2.0 * math.pi * 6 * p)
+        t -= self.WRITE
+        if t < self.HOLD:
+            lift = 8.0 * self._ease(t / self.HOLD)
+            x, y = self._point_at(1.0)
+            return 1.0, 1.0, x + lift * 0.4, y - lift, -4.0 * self._ease(t / self.HOLD)
+        t -= self.HOLD
+        x_end, y_end = self._point_at(1.0)
+        x_start, y_start = self._point_at(0.0)
+        if t < self.RETURN:
+            q = self._ease(t / self.RETURN)
+            x = x_end + 3.2 + (x_start - x_end - 3.2) * q
+            y = (y_end - 8.0) + (y_start - (y_end - 8.0)) * q
+            return 1.0, 1.0 - q, x, y, -4.0 * (1.0 - q)
+        t -= self.RETURN
+        bob = 1.5 * math.sin(2.0 * math.pi * t / self.REST)
+        return 0.0, 0.0, x_start, y_start - bob, 0.0
+
+    def _draw_stroke(self, snapshot, points, color, width=2.6):
+        """Desenha a linha: Gsk (GTK >= 4.14) > cairo > pontinhos"""
+        # 1) Caminho vetorial do próprio GTK
+        if hasattr(Gsk, 'PathBuilder') and hasattr(snapshot, 'append_stroke'):
+            try:
+                builder = Gsk.PathBuilder.new()
+                builder.move_to(*points[0])
+                for x, y in points[1:]:
+                    builder.line_to(x, y)
+                stroke = Gsk.Stroke.new(width)
+                stroke.set_line_cap(Gsk.LineCap.ROUND)
+                stroke.set_line_join(Gsk.LineJoin.ROUND)
+                snapshot.append_stroke(builder.to_path(), stroke, color)
+                return
+            except Exception:
+                pass
+        # 2) cairo (precisa de python3-gi-cairo)
+        try:
+            cr = snapshot.append_cairo(Graphene.Rect().init(0, 0, self.WIDTH, self.HEIGHT))
+            cr.set_source_rgba(color.red, color.green, color.blue, color.alpha)
+            cr.set_line_width(width)
+            cr.set_line_cap(1)    # cairo.LINE_CAP_ROUND
+            cr.set_line_join(1)   # cairo.LINE_JOIN_ROUND
+            cr.move_to(*points[0])
+            for x, y in points[1:]:
+                cr.line_to(x, y)
+            cr.stroke()
+            return
+        except Exception:
+            pass
+        # 3) Último recurso: pontinhos redondos ao longo do traço
+        r = width / 2.0
+        size = Graphene.Size().init(r, r)
+        for x, y in points[::2]:
+            rect = Graphene.Rect().init(x - r, y - r, width, width)
+            rounded = Gsk.RoundedRect()
+            rounded.init(rect, size, size, size, size)
+            snapshot.push_rounded_clip(rounded)
+            snapshot.append_color(color, rect)
+            snapshot.pop()
+
+    def do_snapshot(self, snapshot):
+        progress, stroke_alpha, tip_x, tip_y, angle = self._state()
+        fg, accent = self._colors()
+
+        # Linha escrita
+        if progress > 0.0 and stroke_alpha > 0.0:
+            color = Gdk.RGBA()
+            color.red, color.green, color.blue = accent.red, accent.green, accent.blue
+            color.alpha = accent.alpha * 0.9 * stroke_alpha
+            last = max(1, int(progress * (len(self._points) - 1)))
+            self._draw_stroke(snapshot, self._points[:last + 1], color)
+
+        # Lápis (girando levemente em torno da ponta)
+        icon = self._icon()
+        if icon is None:
+            return
+        size = self.PENCIL_SIZE
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(tip_x, tip_y))
+        if angle:
+            snapshot.rotate(angle)
+        snapshot.translate(Graphene.Point().init(-self.TIP[0] * size, -self.TIP[1] * size))
+        if hasattr(icon, 'snapshot_symbolic'):          # GTK >= 4.6
+            icon.snapshot_symbolic(snapshot, size, size, [fg])
+        else:
+            icon.snapshot(snapshot, size, size)
+        snapshot.restore()
+
+
 class WelcomeView(Gtk.Box):
     """Welcome view shown when no project is open"""
 
@@ -830,9 +1062,8 @@ class WelcomeView(Gtk.Box):
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         content_box.set_halign(Gtk.Align.CENTER)
 
-        # Icon
-        icon = Gtk.Image.new_from_icon_name('tac-document-edit-symbolic')
-        icon.set_pixel_size(96)
+        # Icon: lápis animado "escrevendo"
+        icon = AnimatedPencil()
         icon.add_css_class("welcome-icon")
         content_box.append(icon)
 
@@ -2513,14 +2744,14 @@ class FirstRunTour:
             {
                 'target': 'sidebar_toggle_button',
                 'title': _("Mostrar e Ocultar Projetos"),
-                'message': _("Oculte ou mostre a barra lateral com seus projetos a qualquer momento. Adicionalmente, utilize também o atalho F11 para entrar em tela cheia."),
+                'message': _("Oculte ou mostre a barra lateral com seus projetos a qualquer momento. Ao lado, o botão de Modo foco (ou o atalho F11) coloca o editor em tela cheia."),
                 'position': Gtk.PositionType.BOTTOM,
             },       
             {
                 'target': 'new_project_button',
                 'title': _("Criar Novo Projeto"),
                 'message': _("Clicando aqui, você também pode criar um novo projeto."),
-                'position': Gtk.PositionType.BOTTOM,
+                'position': Gtk.PositionType.RIGHT,
             },
             {
                 'target': 'sidebar',
@@ -2535,21 +2766,9 @@ class FirstRunTour:
                 'position': Gtk.PositionType.BOTTOM,
             },
             {
-                'target': 'goals_button',
-                'title': _("Metas e Estatísticas"),
-                'message': _("Acompanhe seu progresso de escrita com metas e estatísticas detalhadas das suas sessões. Função Premium disponível na Versão do Apoiador."),
-                'position': Gtk.PositionType.BOTTOM,
-            },
-            {
-                'target': 'mindmap_button',
-                'title': _("Mapa Mental e Plano Guiado"),
-                'message': _("Organize suas ideias visualmente antes de escrever. Use o mapa mental para planejar a estrutura do seu projeto. Função Premium disponível na Versão do Apoiador."),
-                'position': Gtk.PositionType.BOTTOM,
-            },
-            {
-                'target': 'cloud_button',
-                'title': _("Sincronização em Nuvem"),
-                'message': _("Sincronize seus projetos com o Dropbox"),
+                'target': 'tools_button',
+                'title': _("Ferramentas"),
+                'message': _("Metas e Estatísticas, Mapa Mental e Plano Guiado e a Sincronização com o Dropbox ficam reunidos aqui. Metas e Mapa Mental são funções Premium da Versão do Apoiador."),
                 'position': Gtk.PositionType.BOTTOM,
             },
             {

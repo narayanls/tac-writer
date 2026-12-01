@@ -103,6 +103,59 @@ paned.tac-floating-paned > separator {
     70%  { box-shadow: 0 0 0 6px alpha(@accent_bg_color, 0.0);  }
     100% { box-shadow: 0 0 0 0   alpha(@accent_bg_color, 0.0);  }
 }
+
+/* Botão "Novo projeto" no topo da barra lateral */
+menubutton.tac-new-project-button > button {
+    background-color: alpha(@accent_bg_color, 0.12);
+    color: @accent_color;
+    border-radius: 9px;
+    padding: 4px 14px;
+    font-weight: bold;
+}
+menubutton.tac-new-project-button > button:hover {
+    background-color: alpha(@accent_bg_color, 0.20);
+}
+menubutton.tac-new-project-button > button:checked,
+menubutton.tac-new-project-button > button:active {
+    background-color: alpha(@accent_bg_color, 0.28);
+}
+
+/* Campo de pesquisa com "próxima ocorrência" embutido */
+.tac-search-field {
+    background-color: alpha(currentColor, 0.1);
+    border-radius: 6px;
+    min-height: 34px;
+    transition: box-shadow 150ms ease;
+}
+.tac-search-field:focus-within {
+    box-shadow: inset 0 0 0 2px alpha(@accent_color, 0.5);
+}
+.tac-search-field > entry,
+.tac-search-field > entry:focus,
+.tac-search-field > entry:focus-within {
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+}
+.tac-search-field > button.tac-search-next {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    margin: 4px 4px 4px 0;
+    border-radius: 9999px;
+}
+
+/* Menu Ferramentas */
+popover.tac-tools-menu > contents {
+    padding: 6px;
+    min-width: 200px;
+}
+popover.tac-tools-menu button {
+    padding: 7px 12px;
+    border-radius: 6px;
+    font-weight: normal;
+}
+
 """
 
 print("[DEBUG] main_window.py carregado de:", __file__)
@@ -260,19 +313,21 @@ class MainWindow(Adw.ApplicationWindow):
         self.sidebar_toggle_button.connect('toggled', self._on_sidebar_toggle)
         self.header_bar.pack_start(self.sidebar_toggle_button)
 
-        # Left side buttons
-        self.new_project_button = Gtk.MenuButton()
-        self.new_project_button.set_icon_name('tac-document-new-symbolic')
-        self.new_project_button.set_tooltip_text(_("Novo Projeto"))
-        
-        new_project_menu=Gio.Menu()
+        # Modo foco = tela cheia (F11), ao lado do botão de ocultar a barra lateral
+        self.focus_mode_button = Gtk.Button()
+        self.focus_mode_button.set_icon_name(
+            self._themed_icon('view-fullscreen-symbolic', 'window-maximize-symbolic')
+        )
+        self.focus_mode_button.set_tooltip_text(_("Modo foco (F11)"))
+        self.focus_mode_button.set_action_name("win.toggle_fullscreen")
+        self.header_bar.pack_start(self.focus_mode_button)
 
-        new_project_menu.append(_("Ensaio Padrão (Humanas/Biológicas)"), "win.new_project('standard')")
-        new_project_menu.append(_("Ensaio LaTeX (Exatas)"), "win.new_project('latex')")
-        new_project_menu.append(_("Ensaio T.I. (Tecnologia/Código)"), "win.new_project('it_essay')")
-
-        self.new_project_button.set_menu_model(new_project_menu)
-        self.header_bar.pack_start(self.new_project_button)
+        # Menu de novo projeto: o botão fica no topo da barra lateral
+        # (ver _setup_sidebar); aqui só se monta o modelo do menu.
+        self.new_project_menu = Gio.Menu()
+        self.new_project_menu.append(_("Ensaio Padrão (Humanas/Biológicas)"), "win.new_project('standard')")
+        self.new_project_menu.append(_("Ensaio LaTeX (Exatas)"), "win.new_project('latex')")
+        self.new_project_menu.append(_("Ensaio T.I. (Tecnologia/Código)"), "win.new_project('it_essay')")
 
         # Pomodoro Timer Button
         self.pomodoro_button = Gtk.Button()
@@ -281,30 +336,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.pomodoro_button.connect('clicked', self._on_pomodoro_clicked)
         self.pomodoro_button.set_sensitive(False)
         self.header_bar.pack_start(self.pomodoro_button)
-
-        # Metas e Estatísticas (exclusivo Apoiadores)
-        self.goals_button = Gtk.Button()
-        self.goals_button.set_icon_name('tac-task-due-date-symbolic')
-        self.goals_button.set_tooltip_text(_("Metas e Estatísticas"))
-        self.goals_button.connect('clicked', self._on_goals_clicked)
-        self.goals_button.set_sensitive(False)
-        self.header_bar.pack_start(self.goals_button)
-
-        # Mapa Mental e Plano Guiado (Premium)
-        self.mindmap_button = Gtk.Button()
-        self.mindmap_button.set_icon_name('tac-find-location-symbolic')
-        self.mindmap_button.set_tooltip_text(_("Mapa Mental e Plano Guiado"))
-        self.mindmap_button.connect('clicked', self._on_mindmap_clicked)
-        self.mindmap_button.set_sensitive(False)
-        self.header_bar.pack_start(self.mindmap_button)
-
-        # Cloud Sync Button (Dropbox)
-        self.cloud_button = Gtk.Button()
-        self.cloud_button.set_icon_name('tac-cloud-symbolic')
-        self.cloud_button.set_tooltip_text(_("Sincronização com Dropbox"))
-        self.cloud_button.connect('clicked', self._on_cloud_sync_clicked)
-        self.cloud_button.set_sensitive(True) 
-        self.header_bar.pack_start(self.cloud_button)
 
         # Referencies catalogy for quotes
         self.references_button = Gtk.Button()
@@ -321,6 +352,37 @@ class MainWindow(Adw.ApplicationWindow):
         self.dictionary_button.connect('clicked', self._on_dictionary_clicked)
         self.dictionary_button.set_sensitive(True)
         self.header_bar.pack_start(self.dictionary_button)
+
+        # Menu Ferramentas: Metas, Mapa Mental e Dropbox.
+        # Os itens continuam sendo Gtk.Button com os mesmos nomes de atributo,
+        # então set_sensitive() em _update_header_for_view segue funcionando.
+        tools_popover = Gtk.Popover()
+        tools_popover.add_css_class("tac-tools-menu")
+        tools_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tools_popover.set_child(tools_box)
+
+        def tools_item(label, handler, sensitive):
+            button = Gtk.Button()
+            button.set_child(Gtk.Label(label=label, xalign=0))
+            button.add_css_class("flat")
+            button.connect('clicked', lambda b: tools_popover.popdown())
+            button.connect('clicked', handler)
+            button.set_sensitive(sensitive)
+            tools_box.append(button)
+            return button
+
+        # Metas e Estatísticas (exclusivo Apoiadores)
+        self.goals_button = tools_item(_("Metas e Estatísticas"), self._on_goals_clicked, False)
+        # Mapa Mental e Plano Guiado (Premium)
+        self.mindmap_button = tools_item(_("Mapa Mental e Plano Guiado"), self._on_mindmap_clicked, False)
+        # Cloud Sync (Dropbox)
+        self.cloud_button = tools_item(_("Sincronização com Dropbox"), self._on_cloud_sync_clicked, True)
+
+        self.tools_button = Gtk.MenuButton()
+        self.tools_button.set_icon_name('tac-preferences-system-symbolic')
+        self.tools_button.set_tooltip_text(_("Ferramentas"))
+        self.tools_button.set_popover(tools_popover)
+        self.header_bar.pack_start(self.tools_button)
 
         # Right side buttons
         # Menu button
@@ -346,21 +408,47 @@ class MainWindow(Adw.ApplicationWindow):
         self.ai_button.connect('clicked', self._on_ai_pdf_clicked)
         self.header_bar.pack_end(self.ai_button)
 
-        # Search box
-        search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        # Pesquisa: só a lupa; ao clicar o campo se expande para a esquerda.
+        # O botão "próxima ocorrência" fica dentro do campo.
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text(_("Pesquisar..."))
         self.search_entry.set_width_chars(18)
         self.search_entry.connect("search-changed", self._on_search_text_changed)
         self.search_entry.connect("activate", self._on_search_activate)
-        search_box.append(self.search_entry)
+        self.search_entry.connect("stop-search", lambda e: self._collapse_search(clear=True))
+
+        # Recolhe ao perder o foco, se o campo estiver vazio
+        search_focus = Gtk.EventControllerFocus()
+        search_focus.connect("leave", self._on_search_focus_leave)
+        self.search_entry.add_controller(search_focus)
 
         self.search_next_button = Gtk.Button.new_from_icon_name('tac-go-down-symbolic')
         self.search_next_button.set_tooltip_text(_("Localizar próxima ocorrência"))
         self.search_next_button.add_css_class("flat")
+        self.search_next_button.add_css_class("circular")
+        self.search_next_button.add_css_class("tac-search-next")
+        self.search_next_button.set_valign(Gtk.Align.CENTER)
         self.search_next_button.connect("clicked", self._on_search_next_clicked)
-        search_box.append(self.search_next_button)
 
+        search_field = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        search_field.add_css_class("tac-search-field")
+        search_field.set_valign(Gtk.Align.CENTER)
+        search_field.append(self.search_entry)
+        search_field.append(self.search_next_button)
+
+        self.search_revealer = Gtk.Revealer()
+        self.search_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self.search_revealer.set_transition_duration(180)
+        self.search_revealer.set_child(search_field)
+
+        # system-search-symbolic vem embutido no próprio GTK
+        self.search_toggle_button = Gtk.Button.new_from_icon_name('system-search-symbolic')
+        self.search_toggle_button.set_tooltip_text(_("Pesquisar (Ctrl+F)"))
+        self.search_toggle_button.connect("clicked", lambda b: self._expand_search())
+
+        search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        search_box.append(self.search_revealer)
+        search_box.append(self.search_toggle_button)
         self.header_bar.pack_end(search_box)
 
         # -- NOVO: Botão do Apoiador (Coração) --
@@ -374,7 +462,38 @@ class MainWindow(Adw.ApplicationWindow):
         # Só exibe o botão na barra se o usuário AINDA NÃO for um apoiador ativado
         if not self.config.get_is_supporter():
             self.header_bar.pack_end(self.supporter_button)
-        
+
+    @staticmethod
+    def _themed_icon(preferred: str, fallback: str) -> str:
+        """Usa o ícone do tema se existir; senão, um que o GTK traz embutido"""
+        try:
+            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+            if theme.has_icon(preferred):
+                return preferred
+        except Exception:
+            pass
+        return fallback
+
+    def _expand_search(self):
+        """Expande o campo de pesquisa a partir da lupa"""
+        self.search_toggle_button.set_visible(False)
+        self.search_revealer.set_reveal_child(True)
+        self.search_entry.grab_focus()
+
+    def _collapse_search(self, clear: bool = False):
+        """Recolhe o campo de pesquisa de volta para a lupa"""
+        if clear and self.search_entry.get_text():
+            self.search_entry.set_text("")
+        self.search_revealer.set_reveal_child(False)
+        self.search_toggle_button.set_visible(True)
+
+    def _on_search_focus_leave(self, controller):
+        if not self.search_entry.get_text().strip():
+            self._collapse_search()
+
+    def _action_focus_search(self, action, param):
+        """Ctrl+F: abre a pesquisa da barra de título"""
+        self._expand_search()
 
     def _setup_menu(self, menu_button):
         """Setup the main menu"""
@@ -423,7 +542,11 @@ class MainWindow(Adw.ApplicationWindow):
         self._setup_sidebar()
 
         # Main content stack
-        self.main_stack = Adw.ViewStack()
+        # Gtk.Stack (em vez de Adw.ViewStack) para ter transição suave
+        # entre tela inicial, carregamento e editor.
+        self.main_stack = Gtk.Stack()
+        self.main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.main_stack.set_transition_duration(self.STACK_TRANSITION_MS)
         self.main_stack.set_vexpand(True)
         self.main_stack.set_hexpand(True)
         self.paned.set_end_child(self.main_stack)
@@ -445,9 +568,16 @@ class MainWindow(Adw.ApplicationWindow):
         sidebar_header.set_show_end_title_buttons(False)
         # Prevent to show tac icon in KDE Plasma
         sidebar_header.set_show_start_title_buttons(False)
-        sidebar_title = Adw.WindowTitle()
-        sidebar_title.set_title(_("Projetos"))
-        sidebar_header.set_title_widget(sidebar_title)
+        # Botão "Novo projeto" no lugar do título "Projetos"
+        self.new_project_button = Gtk.MenuButton()
+        self.new_project_button.add_css_class("tac-new-project-button")
+        new_project_content = Adw.ButtonContent()
+        new_project_content.set_icon_name('tac-list-add-symbolic')
+        new_project_content.set_label(_("Novo projeto"))
+        self.new_project_button.set_child(new_project_content)
+        self.new_project_button.set_menu_model(self.new_project_menu)
+        self.new_project_button.set_tooltip_text(_("Novo Projeto"))
+        sidebar_header.set_title_widget(self.new_project_button)
         sidebar_box.append(sidebar_header)
 
         # Project list
@@ -499,6 +629,7 @@ class MainWindow(Adw.ApplicationWindow):
         actions = [
             ('toggle_sidebar', self._action_toggle_sidebar),
             ('toggle_fullscreen', self._action_toggle_fullscreen),
+            ('focus_search', self._action_focus_search),
             ('add_paragraph', self._action_add_paragraph, 's'),
             ('insert_image', self._action_insert_image),
             ('insert_table', self._action_insert_table),
@@ -562,6 +693,13 @@ class MainWindow(Adw.ApplicationWindow):
         )
         shortcut_controller.add_shortcut(fullscreen_shortcut)
 
+        # Pesquisa (Ctrl+F)
+        search_shortcut = Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Ctrl>f"),
+            Gtk.NamedAction.new("win.focus_search")
+        )
+        shortcut_controller.add_shortcut(search_shortcut)
+
         self.add_controller(shortcut_controller)
 
     def _show_welcome_view(self):
@@ -571,7 +709,9 @@ class MainWindow(Adw.ApplicationWindow):
             self.welcome_view.connect('create-project', self._on_create_project_from_welcome)
             self.welcome_view.connect('open-project', self._on_open_project_from_welcome)
 
-        self.main_stack.add_named(self.welcome_view, "welcome")
+        # Gtk.Stack não aceita adicionar o mesmo filho duas vezes
+        if self.main_stack.get_child_by_name("welcome") is None:
+            self.main_stack.add_named(self.welcome_view, "welcome")
         self.main_stack.set_visible_child_name("welcome")
         self._update_header_for_view("welcome")
 
@@ -582,6 +722,19 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _show_editor_view(self):
         """Show the editor view"""
+        if not self.current_project:
+            return
+
+        # Trocando um editor visível por outro (ex.: novo projeto criado com
+        # outro aberto): esmaece em vez de "piscar" a tela inicial no meio.
+        editor_page = self.main_stack.get_child_by_name("editor")
+        if editor_page is not None and self.main_stack.get_visible_child() is editor_page:
+            self._with_content_fade(self._build_editor_view)
+            return
+        self._build_editor_view()
+
+    def _build_editor_view(self):
+        """Recria a página do editor para o projeto atual"""
         if not self.current_project:
             return
 
@@ -2668,7 +2821,89 @@ class MainWindow(Adw.ApplicationWindow):
         # Show success toast
         self._show_toast(_("Banco de dados importado com sucesso"), Adw.ToastPriority.HIGH)
 
+    # Durações das transições (ms)
+    STACK_TRANSITION_MS = 220
+    FADE_OUT_MS = 130
+    FADE_IN_MS = 240
+
     def _load_project(self, project_id: str):
+        """Abre um projeto com transição suave.
+
+        O conteúdo atual esmaece, o projeto é carregado e o editor
+        reaparece. Cliques rápidos em vários projetos abrem só o último.
+        """
+        self._with_content_fade(lambda: self._load_project_now(project_id))
+
+    def _with_content_fade(self, callback):
+        """Esmaece o conteúdo, executa callback e faz o conteúdo reaparecer.
+
+        Se for chamado de novo durante o fade de saída, só o callback mais
+        recente é executado.
+        """
+        self._fade_callback = callback
+        if getattr(self, '_fade_running', False):
+            return
+        self._fade_running = True
+        self._animate_content_opacity(0.0, self.FADE_OUT_MS, self._on_fade_out_done)
+
+    def _on_fade_out_done(self):
+        callback = self._fade_callback
+        self._fade_callback = None
+        # Com o conteúdo invisível, as trocas internas da pilha podem ser
+        # instantâneas; o fade de entrada cuida da suavidade.
+        self.main_stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        try:
+            if callback:
+                callback()
+        finally:
+            self.main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            self._fade_running = False
+            if self._fade_callback:
+                self._with_content_fade(self._fade_callback)
+            else:
+                # Começa o fade de entrada só depois que o novo conteúdo foi
+                # desenhado uma vez (2º quadro). Se começasse antes, o tempo do
+                # carregamento e do primeiro desenho do editor seria "contado"
+                # na animação e o editor surgiria de uma vez.
+                frames_seen = [0]
+
+                def start_fade_in(widget, frame_clock):
+                    frames_seen[0] += 1
+                    if frames_seen[0] < 2:
+                        return GLib.SOURCE_CONTINUE
+                    self._animate_content_opacity(1.0, self.FADE_IN_MS)
+                    return GLib.SOURCE_REMOVE
+
+                self.main_stack.add_tick_callback(start_fade_in)
+
+    def _animate_content_opacity(self, target: float, duration: int, done_cb=None):
+        """Anima a opacidade da área de conteúdo (respeita 'animações' do sistema)"""
+        widget = self.main_stack
+        previous = getattr(self, '_content_animation', None)
+        if previous is not None:
+            # pause() não dispara 'done': a nova animação parte da
+            # opacidade atual, sem saltos
+            self._content_animation = None
+            previous.pause()
+
+        animation = Adw.TimedAnimation.new(
+            widget, widget.get_opacity(), target, duration,
+            Adw.CallbackAnimationTarget.new(lambda value: widget.set_opacity(value)),
+        )
+        animation.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+
+        def on_done(anim):
+            if self._content_animation is anim:
+                self._content_animation = None
+            widget.set_opacity(target)
+            if done_cb:
+                done_cb()
+
+        animation.connect('done', on_done)
+        self._content_animation = animation
+        animation.play()
+
+    def _load_project_now(self, project_id: str):
         """Load a project by ID"""
         self._show_loading_state()
 
