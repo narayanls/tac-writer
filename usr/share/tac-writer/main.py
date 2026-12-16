@@ -15,9 +15,6 @@ from pathlib import Path
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-# Fix for AppImage (dead keys)
-if os.environ.get('APPIMAGE'):
-    os.environ['GTK_IM_MODULE'] = 'gtk-im-context-simple'
 
 # Identifica o ambiente gráfico e o tipo de sessão
 current_desktop = os.environ.get('XDG_CURRENT_DESKTOP', '')
