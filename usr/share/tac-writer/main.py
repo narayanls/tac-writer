@@ -50,6 +50,9 @@ if str(app_dir) not in sys.path:
     sys.path.insert(0, str(app_dir))
 
 # Import modules
+# Leve: o utils/__init__.py não carrega mais o pacote core. Com isso, a
+# verificação do gi logo abaixo volta a funcionar (antes o core.ai_assistant
+# já tinha importado o gi antes de chegar aqui).
 from utils.i18n import _
 
 try:
@@ -84,10 +87,20 @@ def main():
             return 1
         
         # Import and run application
+        # TacApplication.__init__ é leve: configuração, banco de dados,
+        # corretor e a janela são criados em startup/activate, que só rodam
+        # na instância primária. Uma segunda abertura apenas repassa o
+        # pedido ao app já aberto (via D-Bus) e termina rápido.
         from application import TacApplication
-        
+
         app = TacApplication()
-        return app.run(sys.argv)
+        status = app.run(sys.argv)
+
+        # Falha ao criar Config/ProjectManager no startup: mantém o código
+        # de saída de erro que existia quando isso ficava no __init__.
+        if getattr(app, 'startup_failed', False):
+            return 1
+        return status
         
     except KeyboardInterrupt:
         print("\n" + _("Aplicação interrompida pelo usuário."))

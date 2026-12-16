@@ -27,7 +27,7 @@ depends=(
     'python-cryptography'
     'python-matplotlib'
 )
-makedepends=('gettext')
+makedepends=('gettext' 'python')
 optdepends=(
     'hunspell-bg: For Bulgarian spell checking'
     'hunspell-de: For German spell checking'
@@ -101,6 +101,14 @@ package() {
             cp -a "${srcdir}/${dir}" "${pkgdir}/"
         fi
     done
+
+    # Pré-compila o bytecode do app. /usr/share/tac-writer não tem permissão
+    # de escrita para o usuário, então sem isso o Python nunca consegue gravar
+    # o __pycache__ e recompila todos os .py do app a cada abertura.
+    # -d grava o caminho final nos .pyc (tracebacks com o caminho correto).
+    if [ -d "${pkgdir}/usr/share/tac-writer" ]; then
+        python -m compileall -q -j 0 -d /usr/share/tac-writer "${pkgdir}/usr/share/tac-writer"
+    fi
 
     # Install symbolic icons
     if [ -d "${srcdir}/tac-writer/icons/hicolor" ]; then

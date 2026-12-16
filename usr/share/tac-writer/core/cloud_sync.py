@@ -13,15 +13,15 @@ no terminal.
 
 import os
 import sqlite3
+from importlib.util import find_spec
 from pathlib import Path
 
-try:
-    import dropbox
-    from dropbox.files import WriteMode
-    from dropbox.exceptions import ApiError
-    DROPBOX_AVAILABLE = True
-except ImportError:
-    DROPBOX_AVAILABLE = False
+# O SDK do Dropbox (~130 ms para importar) é carregado só dentro de
+# sync_now(), que roda em thread. is_linked() e auto_sync_enabled() são
+# chamadas na thread principal logo após a abertura e no fechamento; com o
+# import no topo, elas travavam a interface só para consultar a config.
+# find_spec só verifica se o pacote existe, sem executá-lo.
+DROPBOX_AVAILABLE = find_spec("dropbox") is not None
 
 from utils.i18n import _
 from core.config import Config
@@ -121,6 +121,15 @@ def sync_now(config, project_manager, progress=None) -> dict:
 
     if not DROPBOX_AVAILABLE:
         resultado['message'] = _("Biblioteca do Dropbox não instalada.")
+        return resultado
+
+    try:
+        import dropbox
+        from dropbox.files import WriteMode
+        from dropbox.exceptions import ApiError
+    except ImportError as e:
+        resultado['message'] = _("Biblioteca do Dropbox não instalada.")
+        resultado['error'] = e
         return resultado
 
     refresh_token = config.get('dropbox_refresh_token')

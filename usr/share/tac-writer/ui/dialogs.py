@@ -19,14 +19,29 @@ from datetime import datetime
 from typing import Dict, List, Any
 import uuid
 import unicodedata
+from importlib.util import find_spec
 
-try:
-    import matplotlib
-    matplotlib.use('Agg') # Modo 'Agg' gera a imagem em background sem abrir janela
-    import matplotlib.pyplot as plt
-    MATPLOTLIB_AVAILABLE = True
-except ImportError:
-    MATPLOTLIB_AVAILABLE = False
+# matplotlib (~250 ms para importar) só é carregado quando um gráfico, mapa
+# ou mapa mental é gerado — ver _get_pyplot(). find_spec só verifica se o
+# pacote existe, sem executá-lo.
+MATPLOTLIB_AVAILABLE = find_spec('matplotlib') is not None
+_pyplot = None
+
+
+def _get_pyplot():
+    """
+    Importa e devolve matplotlib.pyplot já no backend 'Agg'.
+
+    O backend precisa ser escolhido antes do primeiro import do pyplot;
+    por isso todo código que desenha deve obter o pyplot por aqui.
+    """
+    global _pyplot
+    if _pyplot is None:
+        import matplotlib
+        matplotlib.use('Agg')  # Modo 'Agg' gera a imagem em background sem abrir janela
+        import matplotlib.pyplot as plt
+        _pyplot = plt
+    return _pyplot
 
 from core.models import Project, DEFAULT_TEMPLATES
 from core.services import ProjectManager, ExportService
@@ -37,15 +52,9 @@ from utils.i18n import _
 import webbrowser
 
 
-# Try to import Dropbox SDK
-try:
-    import dropbox
-    from dropbox import DropboxOAuth2FlowNoRedirect
-    from dropbox.files import WriteMode
-    from dropbox.exceptions import ApiError
-    DROPBOX_AVAILABLE = True
-except ImportError:
-    DROPBOX_AVAILABLE = False
+# Dropbox SDK (~130 ms para importar): só verificamos se existe; o import
+# real acontece em CloudSyncDialog, quando o usuário vincula a conta.
+DROPBOX_AVAILABLE = find_spec('dropbox') is not None
 
 DROPBOX_APP_KEY = Config.DROPBOX_APP_KEY
 
@@ -2980,7 +2989,9 @@ class CloudSyncDialog(Adw.Window):
              return
 
         try:
-            
+            # Import sob demanda: o SDK do Dropbox só é necessário aqui.
+            from dropbox import DropboxOAuth2FlowNoRedirect
+
             self.auth_flow = DropboxOAuth2FlowNoRedirect(
                 DROPBOX_APP_KEY,
                 use_pkce=True,
@@ -5018,6 +5029,7 @@ class ChartDialog(Adw.Window):
         if pie_colors is None:
             pie_colors = ['#3584e4', '#e5a50a', '#e01b24', '#2ec27e', '#9141ac', '#986a44']
 
+        plt = _get_pyplot()  # matplotlib sob demanda, já no backend 'Agg'
         plt.figure(figsize=(7, 4.5))
 
         if chart_type == 'bar':
@@ -5578,7 +5590,7 @@ class MapDialog(Adw.Window):
                             cmap_name, show_labels, show_legend,
                             show_graticule, show_north, show_scalebar,
                             legend_label, source_text, geojson) -> bool:
-        import matplotlib.pyplot as plt
+        plt = _get_pyplot()  # garante o backend 'Agg' antes de qualquer uso
         import matplotlib.cm as cm
         import matplotlib.colors as mcolors
         import matplotlib.patches as mpatches
@@ -6377,6 +6389,8 @@ class MindMapPlannerDialog(Adw.Window):
         map_theme: 'dark' (default) or 'light'
         """
         import math
+
+        plt = _get_pyplot()  # matplotlib sob demanda, já no backend 'Agg'
 
         # ── Figure setup ──
         fig, ax = plt.subplots(figsize=(14, 10))

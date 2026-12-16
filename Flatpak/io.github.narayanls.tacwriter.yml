@@ -41,6 +41,13 @@ modules:
 
       # Instala metainfo para catálogos Flatpak/AppStream
       - install -Dm644 share/metainfo/io.github.narayanls.tacwriter.metainfo.xml /app/share/metainfo/io.github.narayanls.tacwriter.metainfo.xml
+
+      # Pré-compila o bytecode do app. Em tempo de execução o /app é somente
+      # leitura: sem isso o Python não consegue gravar o __pycache__ e
+      # recompila todos os .py do app a cada abertura.
+      # checked-hash valida o .pyc pelo conteúdo do .py, e não pela data de
+      # modificação (que o OSTree altera ao gerar o pacote).
+      - python3 -m compileall -q -j 0 --invalidation-mode checked-hash /app/share/tac-writer
       
       # Cria o executável
       - |

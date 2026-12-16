@@ -11,6 +11,7 @@ import zipfile
 import sqlite3
 import threading
 import re
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 from datetime import datetime
@@ -22,21 +23,55 @@ from utils.i18n import _
 
 IS_WINDOWS = platform.system() == 'Windows'
 
+# ----------------------------------------------------------------------
+# Dependências opcionais de exportação: carregadas sob demanda
+#
+# reportlab e pylatex custam dezenas de ms para importar e só servem na
+# hora de exportar. No carregamento do módulo apenas verificamos se os
+# pacotes existem (find_spec não executa o pacote); os nomes usados pelos
+# métodos de exportação são preenchidos como globais deste módulo pelos
+# _load_*() abaixo, na primeira exportação do formato correspondente.
+# ----------------------------------------------------------------------
+
+_deps_lock = threading.Lock()
+
 # PyLaTeX dependencies
-try:
-    from pylatex import Document, Section, Subsection, Command, Package, \
-                        Figure, NoEscape, NewLine
+PYLATEX_AVAILABLE = find_spec('pylatex') is not None
+_PYLATEX_LOADED = False
 
-    from pylatex.base_classes import Environment
-    from pylatex.utils import italic, bold, escape_latex
 
-    class Quote(Environment):
-        pass
+def _load_pylatex() -> bool:
+    """Importa o PyLaTeX e publica seus nomes no módulo. Retorna o sucesso."""
+    global PYLATEX_AVAILABLE, _PYLATEX_LOADED
+    global Document, Section, Subsection, Command, Package, Figure, NoEscape, NewLine
+    global Environment, italic, bold, escape_latex, Quote
 
-    PYLATEX_AVAILABLE = True
-except ImportError as e:
-    print(f"ERRO PYLATEX: {e}")
-    PYLATEX_AVAILABLE = False
+    if _PYLATEX_LOADED:
+        return True
+    if not PYLATEX_AVAILABLE:
+        return False
+
+    with _deps_lock:
+        if _PYLATEX_LOADED:
+            return True
+        try:
+            from pylatex import Document, Section, Subsection, Command, Package, \
+                                Figure, NoEscape, NewLine
+
+            from pylatex.base_classes import Environment
+            from pylatex.utils import italic, bold, escape_latex
+
+            class Quote(Environment):
+                pass
+
+        except ImportError as e:
+            print(f"ERRO PYLATEX: {e}")
+            PYLATEX_AVAILABLE = False
+            return False
+
+        _PYLATEX_LOADED = True
+        return True
+
 
 # ODT export dependencies
 try:
@@ -46,24 +81,42 @@ except ImportError:
     ODT_AVAILABLE = False
 
 # PDF export dependencies
-try:
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib import colors
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import cm
-    from reportlab.platypus import SimpleDocTemplate, Paragraph as RLParagraph, Spacer, Image as RLImage, Table as RLTable, TableStyle
-    from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT, TA_JUSTIFY
-    PDF_AVAILABLE = True
-except ImportError:
-    PDF_AVAILABLE = False
+PDF_AVAILABLE = find_spec('reportlab') is not None
+_REPORTLAB_LOADED = False
 
-# Image processing dependencies
-try:
-    from PIL import Image as PILImage
-    import base64
-    IMAGE_PROCESSING_AVAILABLE = True
-except ImportError:
-    IMAGE_PROCESSING_AVAILABLE = False
+
+def _load_reportlab() -> bool:
+    """Importa o ReportLab e publica seus nomes no módulo. Retorna o sucesso."""
+    global PDF_AVAILABLE, _REPORTLAB_LOADED
+    global A4, colors, getSampleStyleSheet, ParagraphStyle, cm
+    global SimpleDocTemplate, RLParagraph, Spacer, RLImage, RLTable, TableStyle
+    global TA_LEFT, TA_CENTER, TA_RIGHT, TA_JUSTIFY
+
+    if _REPORTLAB_LOADED:
+        return True
+    if not PDF_AVAILABLE:
+        return False
+
+    with _deps_lock:
+        if _REPORTLAB_LOADED:
+            return True
+        try:
+            from reportlab.lib.pagesizes import A4
+            from reportlab.lib import colors
+            from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+            from reportlab.lib.units import cm
+            from reportlab.platypus import SimpleDocTemplate, Paragraph as RLParagraph, Spacer, Image as RLImage, Table as RLTable, TableStyle
+            from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT, TA_JUSTIFY
+        except ImportError as e:
+            print(f"ERRO REPORTLAB: {e}")
+            PDF_AVAILABLE = False
+            return False
+
+        _REPORTLAB_LOADED = True
+        return True
+
+# Image processing: o PIL é importado localmente nos trechos que o usam.
+IMAGE_PROCESSING_AVAILABLE = find_spec('PIL') is not None
 
 
 class ProjectManager:
@@ -1100,6 +1153,12 @@ class ExportService:
         self.pdf_available = PDF_AVAILABLE
         self.pylatex_available = PYLATEX_AVAILABLE
 
+        # Fontes do PDF (ReportLab) são registradas só na primeira exportação
+        # em PDF — ver _ensure_pdf_fonts(). Antes isso acontecia aqui, ao
+        # criar a janela principal, e obrigava a importar o ReportLab na
+        # abertura do app.
+        self._pdf_fonts_ready = False
+
         # Configure font acoording to platform
         self._setup_fonts()
         
@@ -1126,8 +1185,19 @@ class ExportService:
             self.font_serif = "Liberation Serif"
             self.font_sans = "Liberation Sans"
             self.font_mono = "Liberation Mono"
-            # PDF — tentar registrar Liberation, fallback para built-in
+            # PDF — built-in até a primeira exportação; lá _ensure_pdf_fonts()
+            # tenta registrar a Liberation (com fallback para built-in).
+            self.pdf_font_roman = "Times-Roman"
+            self.pdf_font_bold = "Times-Bold"
+            self.pdf_font_italic = "Times-Italic"
+
+    def _ensure_pdf_fonts(self):
+        """Registra as fontes do PDF uma única vez, na primeira exportação."""
+        if self._pdf_fonts_ready:
+            return
+        if not IS_WINDOWS:
             self._register_liberation_fonts()
+        self._pdf_fonts_ready = True
 
     def _register_liberation_fonts(self):
         """Register Liberation fonts for PDF export on Linux"""
@@ -1602,6 +1672,8 @@ class ExportService:
         """
         if not text:
             return ""
+
+        _load_pylatex()  # garante escape_latex/NoEscape (sem custo após a 1ª vez)
 
         text = text.replace("<b>", "@@BOLD_START@@").replace("</b>", "@@BOLD_END@@")
         text = text.replace("<i>", "@@ITALIC_START@@").replace("</i>", "@@ITALIC_END@@")
@@ -2378,6 +2450,13 @@ class ExportService:
 
     def _export_pdf(self, project: Project, file_path: str) -> bool:
         """Export to PDF format"""
+        # ReportLab e fontes são carregados aqui, na primeira exportação.
+        if not _load_reportlab():
+            self.pdf_available = False
+            print(_("Aviso: Exportação PDF indisponível (faltando reportlab)"))
+            return False
+        self._ensure_pdf_fonts()
+
         try:
             file_path_obj = Path(file_path)
             file_path_obj.parent.mkdir(parents=True, exist_ok=True)
@@ -2839,6 +2918,12 @@ class ExportService:
 
     def _export_latex(self, project: Project, file_path: str) -> bool:
         """Export for LaTeX format (.tex)"""
+        # PyLaTeX é carregado aqui, na primeira exportação.
+        if not _load_pylatex():
+            self.pylatex_available = False
+            print(_("Aviso: Exportação LaTeX indisponível (faltando biblioteca pylatex)"))
+            return False
+
         try:
             file_path_obj = Path(file_path)
             file_path_obj.parent.mkdir(parents=True, exist_ok=True)

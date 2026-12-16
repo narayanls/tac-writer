@@ -15,15 +15,17 @@ import logging
 import os
 import threading
 import weakref
-from typing import Any, Dict, List
+from importlib.util import find_spec
+from typing import TYPE_CHECKING, Any, Dict, List
 
-try:
-    from pypdf import PdfReader
-    PDF_AVAILABLE = True
-except ImportError:
-    PDF_AVAILABLE = False
+if TYPE_CHECKING:  # só para as anotações de tipo; não roda em execução
+    import requests
 
-import requests
+# pypdf e requests são importados sob demanda, dentro dos métodos que rodam
+# na thread de trabalho (_extract_pdf_text e _perform_*_request). Importá-los
+# aqui custava ~150 ms na abertura do app, para um recurso usado raramente.
+# find_spec só verifica se o pacote existe, sem executá-lo.
+PDF_AVAILABLE = find_spec("pypdf") is not None
 
 import gi
 
@@ -133,6 +135,8 @@ class WritingAiAssistant:
     def _extract_pdf_text(self, pdf_path: str) -> str:
         text_content = ""
         try:
+            from pypdf import PdfReader
+
             reader = PdfReader(pdf_path)
             for page in reader.pages:
                 extracted = page.extract_text()
@@ -218,6 +222,8 @@ class WritingAiAssistant:
         if not api_key:
             raise RuntimeError(_("Configure a chave da API Gemini em Preferências."))
 
+        import requests  # sob demanda: roda na thread de trabalho
+
         model = config.get("model", "").strip() or self.DEFAULT_GEMINI_MODEL
 
         # Convert messages to Gemini format, extracting the system instruction.
@@ -288,6 +294,8 @@ class WritingAiAssistant:
         if not api_key:
             raise RuntimeError(_("Configure a chave da API OpenRouter em Preferências."))
 
+        import requests  # sob demanda: roda na thread de trabalho
+
         model = config.get("model", "").strip() or self.DEFAULT_OPENROUTER_MODEL
 
         # Normalise roles for the OpenAI-compatible endpoint.
@@ -333,6 +341,8 @@ class WritingAiAssistant:
         api_key = config.get("api_key", "").strip()
         if not api_key:
             raise RuntimeError(_("Configure a chave da API Maritaca em Preferências."))
+
+        import requests  # sob demanda: roda na thread de trabalho
 
         model = config.get("model", "").strip() or self.DEFAULT_MARITACA_MODEL
 

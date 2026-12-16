@@ -18,26 +18,24 @@ gi.require_version('Adw', '1')
 
 from gi.repository import Gtk, Adw, Gio, Gdk, GLib
 
+from importlib.util import find_spec
+
 # Local imports
-from core.config import Config
-from core.services import ProjectManager
-from ui.main_window import MainWindow
+#
+# Só o mínimo é importado aqui. Config, ProjectManager, MainWindow (e, com
+# ela, components/dialogs) e o enchant são carregados em _on_startup() e
+# _on_activate(), que só rodam na instância primária. Quando o app já está
+# aberto e o usuário o abre de novo, o segundo processo apenas repassa o
+# pedido via D-Bus ao primeiro e termina — sem pagar esses imports nem
+# abrir banco de dados.
 from utils.i18n import _
 
-# Try to load enchant for spell checking
-try:
-    import enchant
-    ENCHANT_AVAILABLE = True
-except ImportError:
-    ENCHANT_AVAILABLE = False
-    enchant = None
-
-# Try to load PyGTKSpellcheck
-try:
-    import gtkspellcheck
-    SPELL_CHECK_AVAILABLE = True
-except ImportError:
-    SPELL_CHECK_AVAILABLE = False
+# Disponibilidade do corretor ortográfico.
+# Os módulos não são executados aqui: find_spec só verifica se existem.
+# O enchant é importado de fato em _check_spell_dependencies().
+ENCHANT_AVAILABLE = find_spec('enchant') is not None
+SPELL_CHECK_AVAILABLE = find_spec('gtkspellcheck') is not None
+enchant = None
 
 
 def setup_system_localization():
@@ -174,16 +172,34 @@ class TacApplication(Adw.Application):
         self._suppress_warnings()
         
         # Application components
-        self.config = Config()
-        self.project_manager = ProjectManager()
+        # Criados em _on_startup(), só na instância primária.
+        self.config = None
+        self.project_manager = None
         self.main_window = None
-        
-        # Check spell checking availability
-        self._check_spell_dependencies()
+
+        # Fica True se Config/ProjectManager falharem no startup; o activate
+        # então encerra o app e o main.py devolve código de saída 1.
+        self.startup_failed = False
         
         # Connect signals
         self.connect('activate', self._on_activate)
         self.connect('startup', self._on_startup)
+
+    def _init_core_services(self):
+        """
+        Cria configuração, banco de dados e verifica o corretor.
+
+        Antes isso acontecia no __init__, ou seja, também na instância
+        secundária, que só existe para repassar o pedido ao app já aberto.
+        """
+        from core.config import Config
+        from core.services import ProjectManager
+
+        self.config = Config()
+        self.project_manager = ProjectManager()
+
+        # Check spell checking availability
+        self._check_spell_dependencies()
     
     def _suppress_warnings(self):
         """Suppress system warnings for cleaner output"""
@@ -197,11 +213,19 @@ class TacApplication(Adw.Application):
         
     def _check_spell_dependencies(self):
         """Check and configure spell checking dependencies"""
+        global ENCHANT_AVAILABLE, enchant
+
         if not SPELL_CHECK_AVAILABLE:
             print(_("PyGTKSpellcheck não instalado - desativando verificação ortográfica"))
             self.config.set_spell_check_enabled(False)
             return
         
+        if ENCHANT_AVAILABLE and enchant is None:
+            try:
+                import enchant
+            except ImportError:
+                ENCHANT_AVAILABLE = False
+
         if not ENCHANT_AVAILABLE:
             print(_("Backend Enchant não disponível - desativando verificação ortográfica"))
             self.config.set_spell_check_enabled(False)
@@ -287,7 +311,19 @@ class TacApplication(Adw.Application):
                 print(_("Aviso: Não foi possível configurar tema de ícones: {}").format(e))
     
     def _on_startup(self, app):
-        """Called when application starts"""
+        """Called when application starts (only in the primary instance)"""
+        # Configuração, banco e corretor. Uma falha aqui é fatal, como era
+        # quando isso ficava no __init__.
+        try:
+            self._init_core_services()
+        except Exception as e:
+            print(_("Erro crítico durante a inicialização: {}").format(e))
+            traceback.print_exc()
+            self.startup_failed = True
+            self.config = None
+            self.project_manager = None
+            return
+
         try:
             # Setup custom icon theme path FIRST
             self._setup_icon_theme()
@@ -307,8 +343,16 @@ class TacApplication(Adw.Application):
     
     def _on_activate(self, app):
         """Called when application is activated"""
+        if self.startup_failed:
+            self.quit()
+            return
+
         try:
             if not self.main_window:
+                # Import tardio: main_window puxa components e dialogs, que
+                # só fazem sentido na instância que de fato abre a janela.
+                from ui.main_window import MainWindow
+
                 self.main_window = MainWindow(
                     application=self,
                     project_manager=self.project_manager,
@@ -580,4 +624,5 @@ class TacApplication(Adw.Application):
     
     def is_spell_check_available(self):
         """Check if spell checking is available"""
-        return SPELL_CHECK_AVAILABLE and self.config.get_spell_check_enabled()
+        return (SPELL_CHECK_AVAILABLE and self.config is not None
+                and self.config.get_spell_check_enabled())

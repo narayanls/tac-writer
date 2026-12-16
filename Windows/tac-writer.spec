@@ -151,7 +151,10 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX desligado: DLLs/EXE compactados precisam ser descompactados a cada
+    # carregamento (abertura mais lenta) e costumam acionar a heurística de
+    # antivírus, que inspeciona os arquivos e atrasa ainda mais a abertura.
+    upx=False,
     console=False,
     icon='icons/hicolor/scalable/apps/tac-writer.ico',
 )
@@ -161,7 +164,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,  # ver comentário no EXE acima
     upx_exclude=[],
     name='TacWriter',
 )
