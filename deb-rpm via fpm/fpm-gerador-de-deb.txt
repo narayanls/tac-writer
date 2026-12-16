@@ -1,0 +1,25 @@
+fpm -s dir -t deb \
+    -n tac-writer \
+    -v 1.6.0-3 \
+    -C temp_pkg \
+    --no-auto-depends \
+    --depends "libgtk-4-1" \
+    --depends "gir1.2-gtk-4.0" \
+    --depends "libadwaita-1-0" \
+    --depends "gir1.2-adw-1" \
+    --depends "python3" \
+    --depends "python3-gi" \
+    --depends "python3-reportlab" \
+    --depends "python3-pil" \
+    --depends "python3-requests" \
+    --depends "fonts-liberation" \
+    --depends "python3-pypdf" \
+    --depends "python3-gtkspellcheck" \
+    --depends "python3-enchant" \
+    --depends "hunspell-pt-br" \
+    --depends "python3-pylatex" \
+    --depends "texlive-lang-portuguese" \
+    --depends "python3-dropbox" \
+    --depends "texlive-latex-extra" \
+    --depends "python3-cryptography" \
+    --depends "python3-matplotlib"
