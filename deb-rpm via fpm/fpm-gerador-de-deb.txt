@@ -1,6 +1,6 @@
 fpm -s dir -t deb \
     -n tac-writer \
-    -v 1.6.0-3 \
+    -v 1.6.0-4 \
     -C temp_pkg \
     --no-auto-depends \
     --depends "libgtk-4-1" \

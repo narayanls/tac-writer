@@ -1,6 +1,6 @@
 fpm -s dir -t rpm \
     -n tac-writer \
-    -v 1.6.0-3 \
+    -v 1.6.0-4 \
     -C temp_pkg \
     --no-auto-depends \
     --depends "gtk4" \
