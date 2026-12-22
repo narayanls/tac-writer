@@ -12,6 +12,7 @@ import os
 import json
 import sqlite3
 import threading
+import time
 import subprocess
 import random
 from pathlib import Path
@@ -45,6 +46,7 @@ def _get_pyplot():
 
 from core.models import Project, DEFAULT_TEMPLATES
 from core.services import ProjectManager, ExportService
+from core import ai_models
 from core.config import Config
 from utils.helpers import ValidationHelper, FileHelper
 from utils.i18n import _
@@ -894,6 +896,12 @@ class PreferencesDialog(Adw.PreferencesWindow):
 
         self.config = config
 
+        # AI model/key typed per provider in this window, kept until saved
+        self._ai_drafts = {}
+        self._ai_shown_provider = None
+        self._ai_model = ""  # model chosen on screen; empty = automatic
+        self._ai_fetching = set()  # providers whose list is being downloaded
+
         self._create_ui()
         self._load_preferences()
 
@@ -1069,15 +1077,17 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.ai_provider_row.connect("notify::selected", self._on_ai_provider_changed)
         ai_group.add(self.ai_provider_row)
 
-        self.ai_model_row = Adw.ActionRow(
-            title=_("Identificador do Modelo"),
-            subtitle=_("Exemplos: gemini-2.5-flash"),
+        self.ai_model_row = Adw.ActionRow(title=_("Modelo"))
+        self.ai_refresh_btn = Gtk.Button(
+            icon_name='tac-view-refresh-symbolic',
+            valign=Gtk.Align.CENTER,
+            tooltip_text=_("Atualizar a lista de modelos"),
         )
-        self.ai_model_entry = Gtk.Entry()
-        self.ai_model_entry.set_placeholder_text(_("gemini-2.5-flash"))
-        # Removed autosave on 'changed' to use button
-        self.ai_model_row.add_suffix(self.ai_model_entry)
-        self.ai_model_row.set_activatable_widget(self.ai_model_entry)
+        self.ai_refresh_btn.add_css_class("flat")
+        self.ai_refresh_btn.connect("clicked", lambda _btn: self._refresh_ai_models())
+        self.ai_model_row.add_suffix(self.ai_refresh_btn)
+        self.ai_model_row.add_suffix(self._create_ai_model_menu())
+        self.ai_model_row.set_activatable_widget(self.ai_model_btn)
         ai_group.add(self.ai_model_row)
 
         self.ai_api_key_row = Adw.ActionRow(
@@ -1111,11 +1121,143 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self._ai_config_widgets = [
             self.ai_provider_row,
             self.ai_model_row,
-            self.ai_model_entry,
+            self.ai_model_btn,
+            self.ai_refresh_btn,
             self.ai_api_key_row,
             self.ai_api_key_entry,
             save_btn 
         ]
+
+    def _create_ai_model_menu(self) -> Gtk.MenuButton:
+        """Drop-down with search listing the provider's models."""
+        self.ai_model_label = Gtk.Label(
+            ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=30, xalign=0
+        )
+        self.ai_model_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER)
+        content = Gtk.Box(spacing=6)
+        content.append(self.ai_model_label)
+        content.append(Gtk.Image.new_from_icon_name("tac-go-down-symbolic"))
+        self.ai_model_btn.set_child(content)
+
+        self.ai_model_search = Gtk.SearchEntry(placeholder_text=_("Pesquisar modelo"))
+        self.ai_model_search.connect("search-changed", lambda _e: self._fill_ai_model_list())
+        self.ai_model_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.ai_model_list.connect("row-activated", self._on_ai_model_chosen)
+        scrolled = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            max_content_height=320,
+            propagate_natural_height=True,
+        )
+        scrolled.set_child(self.ai_model_list)
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=6, width_request=340
+        )
+        box.append(self.ai_model_search)
+        box.append(scrolled)
+        self.ai_model_popover = Gtk.Popover(child=box)
+        self.ai_model_popover.connect("map", self._on_ai_model_menu_open)
+        self.ai_model_btn.set_popover(self.ai_model_popover)
+        return self.ai_model_btn
+
+    def _on_ai_model_menu_open(self, _popover) -> None:
+        self.ai_model_search.set_text("")
+        self._fill_ai_model_list()
+        self.ai_model_search.grab_focus()
+
+    def _fill_ai_model_list(self) -> None:
+        """Automatic option, then the provider's models matching the search."""
+        self.ai_model_list.remove_all()
+        models = self.config.get_ai_model_list(self._ai_shown_provider)
+        typed = self.ai_model_search.get_text().strip()
+        query = typed.lower()
+
+        def add(model, text, subtitle=""):
+            row = Gtk.ListBoxRow()
+            row.model = model
+            box = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                margin_top=6, margin_bottom=6, margin_start=8, margin_end=8,
+            )
+            box.append(Gtk.Label(label=text, xalign=0, wrap=True,
+                                 wrap_mode=Pango.WrapMode.WORD_CHAR))
+            if subtitle:
+                label = Gtk.Label(label=subtitle, xalign=0, wrap=True)
+                label.add_css_class("dim-label")
+                label.add_css_class("caption")
+                box.append(label)
+            row.set_child(box)
+            self.ai_model_list.append(row)
+
+        if not query:
+            add("", _("Automático (recomendado)"), _("Agora: {model}").format(
+                model=ai_models.recommended_model(self._ai_shown_provider, models)))
+        for model in models:
+            if query in model.lower():
+                add(model, model)
+        # Model missing from the list: can still be used by typing its name
+        if typed and typed not in models:
+            add(typed, _("Usar “{model}”").format(model=typed))
+
+    def _on_ai_model_chosen(self, _listbox, row) -> None:
+        self._set_ai_model(row.model)
+        self.ai_model_popover.popdown()
+
+    def _set_ai_model(self, model: str) -> None:
+        self._ai_model = model
+        self._update_ai_model_label()
+
+    def _update_ai_model_label(self) -> None:
+        provider = self._ai_shown_provider
+        text = self._ai_model or _("Automático ({model})").format(
+            model=ai_models.recommended_model(
+                provider, self.config.get_ai_model_list(provider)))
+        self.ai_model_label.set_text(text)
+        self.ai_model_btn.set_tooltip_text(text)
+
+    def _refresh_ai_models(self, only_if_old: bool = False) -> None:
+        """Download the list of models of the provider on screen, using the
+        key typed in the window (even if not saved yet)."""
+        provider = self._ai_shown_provider
+        api_key = self.ai_api_key_entry.get_text().strip()
+        if provider is None or provider in self._ai_fetching:
+            return
+        if only_if_old and not self.config.ai_model_list_is_old(provider):
+            return
+        if not api_key and provider != "openrouter":
+            if not only_if_old:
+                self.add_toast(Adw.Toast.new(_("Informe a chave da API para listar os modelos.")))
+            return
+
+        def worker():
+            models, error = None, None
+            try:
+                models = ai_models.fetch_models(provider, api_key)
+            except Exception as exc:
+                error = exc
+            GLib.idle_add(self._on_ai_models_fetched, provider, models, error, only_if_old)
+
+        self._ai_fetching.add(provider)
+        self._update_ai_provider_ui(provider)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ai_models_fetched(self, provider, models, error, quiet) -> bool:
+        self._ai_fetching.discard(provider)
+        if models:
+            self.config.set_ai_model_list(provider, models)
+            self.config.save()
+        else:
+            print(f"[IA] lista de modelos ({provider}): {error}")
+        if provider == self._ai_shown_provider:
+            self._update_ai_provider_ui(provider)
+            self._update_ai_model_label()
+            if self.ai_model_popover.get_mapped():
+                self._fill_ai_model_list()
+        if not quiet:
+            self.add_toast(Adw.Toast.new(
+                _("{n} modelos disponíveis").format(n=len(models)) if models else
+                _("Não foi possível atualizar a lista. Verifique a chave e a internet.")
+            ))
+        return False
 
     def _on_ai_wiki_clicked(self, button):
         """Open the AI Assistant wiki page"""
@@ -1154,11 +1296,7 @@ class PreferencesDialog(Adw.PreferencesWindow):
                 self.ai_provider_row.set_selected(0)
                 provider = provider_ids[0]
             
-            self.ai_model_entry.set_text(self.config.get_ai_assistant_model() or "")
-            self.ai_api_key_entry.set_text(
-                self.config.get_ai_api_key_for_provider(provider) or ""
-            )
-            self._ai_key_provider = provider
+            self._show_ai_entries(provider)
             
             self._update_ai_controls_sensitive(self.config.get_ai_assistant_enabled())
             self._update_ai_provider_ui(provider)
@@ -1186,21 +1324,19 @@ class PreferencesDialog(Adw.PreferencesWindow):
                 provider_id = self._ai_provider_options[index][0]
                 self.config.set_ai_assistant_provider(provider_id)
 
-            # 2. Get Model
-            model = self.ai_model_entry.get_text().strip()
-            self.config.set_ai_assistant_model(model)
+            # 2. Model and API key of every provider edited in this window
+            # (each provider has its own, so none overwrites the others)
+            self._stash_ai_entries()
+            for pid, (model, api_key) in self._ai_drafts.items():
+                self.config.set_ai_model_for_provider(pid, model)
+                self.config.set_ai_api_key_for_provider(pid, api_key)
 
-            # 3. Get API Key
-            # (Maritaca has its own key in secrets.json, so saving it
-            # does not overwrite the Gemini/OpenRouter key.)
-            api_key = self.ai_api_key_entry.get_text().strip()
-            self.config.set_ai_api_key_for_provider(provider_id, api_key)
-            self._ai_key_provider = provider_id
-
-            # 4. Save to disk
+            # 3. Save to disk
             self.config.save()
 
-            # 5. Show Feedback (Toast)
+            self._refresh_ai_models(only_if_old=True)
+
+            # 4. Show Feedback (Toast)
             toast = Adw.Toast.new(_("Configurações de IA Salvas"))
             toast.set_timeout(2)
             self.add_toast(toast)
@@ -1273,34 +1409,32 @@ class PreferencesDialog(Adw.PreferencesWindow):
         index = combo_row.get_selected()
         if 0 <= index < len(self._ai_provider_options):
             provider_id = self._ai_provider_options[index][0]
-            self._swap_ai_api_key_entry(provider_id)
-            self._reset_ai_model_entry(provider_id)
+            self._stash_ai_entries()
+            self._show_ai_entries(provider_id)
             self._update_ai_provider_ui(provider_id)
 
-    def _reset_ai_model_entry(self, provider_id: str) -> None:
-        """Clear the model field when switching providers, so the placeholder
-        suggestion for the new provider shows. Switching back to the saved
-        provider restores the saved model."""
-        if provider_id == self.config.get_ai_assistant_provider():
-            self.ai_model_entry.set_text(self.config.get_ai_assistant_model() or "")
-        else:
-            self.ai_model_entry.set_text("")
+    def _stash_ai_entries(self) -> None:
+        """Remember what is typed for the provider currently on screen, so
+        switching providers before saving does not discard it."""
+        provider_id = self._ai_shown_provider
+        if provider_id is not None:
+            self._ai_drafts[provider_id] = (
+                self._ai_model,
+                self.ai_api_key_entry.get_text().strip(),
+            )
 
-    def _swap_ai_api_key_entry(self, provider_id: str) -> None:
-        """Show the stored key for the selected provider when the key slot changes.
-
-        Gemini and OpenRouter share one stored key; Maritaca has its own.
-        """
-        def slot(pid):
-            return "maritaca" if pid == "maritaca" else "shared"
-
-        previous = getattr(self, "_ai_key_provider", None)
-        if previous is not None and slot(previous) == slot(provider_id):
-            return
-        self.ai_api_key_entry.set_text(
-            self.config.get_ai_api_key_for_provider(provider_id) or ""
+    def _show_ai_entries(self, provider_id: str) -> None:
+        """Show the provider's own model and key: what was typed in this
+        window or, failing that, what is saved (empty if none)."""
+        model, api_key = self._ai_drafts.get(provider_id) or (
+            self.config.get_ai_model_for_provider(provider_id) or "",
+            self.config.get_ai_api_key_for_provider(provider_id) or "",
         )
-        self._ai_key_provider = provider_id
+        self._ai_shown_provider = provider_id
+        self.ai_api_key_entry.set_text(api_key)
+        self._set_ai_model(model)
+        if self.config.get_ai_assistant_enabled():
+            self._refresh_ai_models(only_if_old=True)
 
     def _update_ai_controls_sensitive(self, enabled: bool) -> None:
         for widget in getattr(self, "_ai_config_widgets", []):
@@ -1310,36 +1444,23 @@ class PreferencesDialog(Adw.PreferencesWindow):
         if not provider or provider == "groq":
             provider = "gemini"
 
-        if provider == "gemini":
-            self.ai_model_entry.set_placeholder_text("gemini-2.5-flash")
-            self.ai_model_row.set_subtitle(
-                _("Identificador do modelo Gemini (ex: gemini-2.5-flash).")
-            )
-            self.ai_api_key_row.set_subtitle(_("Chave de API do Google AI Studio."))
-        
-        elif provider == "openrouter":
-            self.ai_model_entry.set_placeholder_text("deepseek/deepseek-v4-flash-0731")
-            self.ai_model_row.set_subtitle(
-                _("Identificador OpenRouter (ex: deepseek/deepseek-v4-flash-0731).")
-            )
-            self.ai_api_key_row.set_subtitle(_("Chave de API do OpenRouter."))
+        key_help = {
+            "gemini": _("Chave de API do Google AI Studio."),
+            "openrouter": _("Chave de API do OpenRouter."),
+            "maritaca": _("Chave de API da plataforma Maritaca (plataforma.maritaca.ai)."),
+        }
+        self.ai_api_key_row.set_subtitle(
+            key_help.get(provider, _("Chave de API usada para autenticação."))
+        )
 
-        elif provider == "maritaca":
-            self.ai_model_entry.set_placeholder_text("sabia-4")
-            self.ai_model_row.set_subtitle(
-                _("Modelo Sabiá (ex: sabia-4 ou sabiazinho-4, mais barato).")
-            )
-            self.ai_api_key_row.set_subtitle(
-                _("Chave de API da plataforma Maritaca (plataforma.maritaca.ai).")
-            )
-        
-        else:
-            # Generic fallback
-            self.ai_model_entry.set_placeholder_text(_("nome-do-modelo"))
-            self.ai_model_row.set_subtitle(
-                _("Identificador do modelo exigido pelo provedor.")
-            )
-            self.ai_api_key_row.set_subtitle(_("Chave de API usada para autenticação."))
+        fetching = provider in self._ai_fetching
+        self.ai_refresh_btn.set_sensitive(
+            not fetching and self.config.get_ai_assistant_enabled()
+        )
+        self.ai_model_row.set_subtitle(
+            _("Atualizando a lista…") if fetching
+            else _("“Automático” acompanha os modelos novos.")
+        )
 
     # Color scheme methods
 
@@ -2649,11 +2770,11 @@ class AiPdfDialog(Adw.Window):
 
         self.file_row = Adw.ActionRow(title=_("Nenhum arquivo selecionado"))
         
-        select_btn = Gtk.Button(label=_("Escolher PDF..."))
-        select_btn.connect("clicked", self._on_choose_file)
-        select_btn.set_valign(Gtk.Align.CENTER)
+        self.select_btn = Gtk.Button(label=_("Escolher PDF..."))
+        self.select_btn.connect("clicked", self._on_choose_file)
+        self.select_btn.set_valign(Gtk.Align.CENTER)
         
-        self.file_row.add_suffix(select_btn)
+        self.file_row.add_suffix(self.select_btn)
         files_group.add(self.file_row)
 
         # Execute Button
@@ -2670,6 +2791,76 @@ class AiPdfDialog(Adw.Window):
         self.spinner = Gtk.Spinner()
         self.spinner.set_halign(Gtk.Align.CENTER)
         main_box.append(self.spinner)
+
+        # Progress and cancel (visible only while running)
+        self.status_label = Gtk.Label(justify=Gtk.Justification.CENTER, wrap=True)
+        self.status_label.set_visible(False)
+        main_box.append(self.status_label)
+
+        self.cancel_btn = Gtk.Button(label=_("Cancelar"))
+        self.cancel_btn.add_css_class("pill")
+        self.cancel_btn.set_halign(Gtk.Align.CENTER)
+        self.cancel_btn.set_visible(False)
+        self.cancel_btn.connect("clicked", self._on_cancel_clicked)
+        main_box.append(self.cancel_btn)
+
+        self._job = None
+        self.connect("close-request", self._on_close_request)
+
+    def _set_running(self, running: bool) -> None:
+        self.select_btn.set_sensitive(not running)
+        self.run_btn.set_sensitive(not running)
+        self.run_btn.set_label(
+            _("Analisando (pode levar alguns minutos)") if running
+            else _("Executar Análise")
+        )
+        self.status_label.set_visible(running)
+        self.cancel_btn.set_visible(running)
+        if running:
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+
+    def _update_status(self) -> bool:
+        """Refresh the progress text once per second while the job runs."""
+        job = self._job
+        if job is None or job.done or job.cancelled:
+            return False
+
+        def clock(seconds):
+            return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+        now = time.monotonic()
+        text = {
+            "reading": _("Lendo o PDF…"),
+            "waiting": _("Texto enviado. Aguardando o modelo começar…"),
+            "thinking": _("O modelo está analisando o texto…"),
+            "receiving": _("Recebendo o relatório: {n} caracteres").format(n=job.chars),
+            "overloaded": _("Modelo sobrecarregado. Tentando novamente em {s} s…").format(
+                s=max(0, int(job.retry_at - now + 0.99))
+            ),
+        }[job.stage]
+        if job.retrying:
+            text = _("O modelo demorou demais; pedido refeito sem raciocínio.") + "\n" + text
+        text += "\n" + _("Tempo decorrido: {t}").format(t=clock(now - job.started))
+        if job.model:
+            text += "\n" + _("Modelo: {m}").format(m=job.model)
+        silence = now - job.last_signal
+        if job.stage not in ("reading", "overloaded") and silence >= 30:
+            text += "\n" + _("Sem sinal do servidor há {t}").format(t=clock(silence))
+        self.status_label.set_text(text)
+        return True
+
+    def _on_cancel_clicked(self, btn):
+        self.ai_assistant.cancel()
+        self._job = None
+        self._set_running(False)
+
+    def _on_close_request(self, window):
+        if self._job is not None:
+            self.ai_assistant.cancel()
+            self._job = None
+        return False
 
     def _on_choose_file(self, btn):
         dialog = Gtk.FileDialog()
@@ -2699,13 +2890,13 @@ class AiPdfDialog(Adw.Window):
 
     def _on_run_clicked(self, btn):
         if self.selected_file_path:
-            self.run_btn.set_sensitive(False)
-            self.run_btn.set_label(_("Analisando (pode levar alguns minutos)"))
-            self.spinner.start()
-            
             # Call the method in core
-            success = self.ai_assistant.request_pdf_review(self.selected_file_path)
-            
+            if self.ai_assistant.request_pdf_review(self.selected_file_path):
+                self._job = self.ai_assistant.current_job
+                self._set_running(True)
+                self._update_status()
+                GLib.timeout_add_seconds(1, self._update_status)
+
 
 class AiResultDialog(Adw.Window):
     """Dialog to show AI Results text"""

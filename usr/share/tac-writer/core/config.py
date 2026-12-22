@@ -5,11 +5,13 @@ Application configuration management - cross-platform (Linux/Windows)
 
 import os
 import json
+import time
 import platform
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 import unicodedata
 
+from . import ai_models
 from .secret_store import get_secret, set_secret, migrate_from_config
 
 IS_WINDOWS = platform.system() == 'Windows'
@@ -33,7 +35,10 @@ class Config:
     # Credenciais guardadas em secrets.json (core/secret_store.py), fora do
     # config.json. Só voltam ao config.json se o secrets.json não puder ser
     # gravado (ex.: disco cheio), para o usuário não perder a credencial.
-    SECRET_KEYS = ('ai_assistant_api_key', 'ai_maritaca_api_key', 'dropbox_refresh_token')
+    # 'ai_assistant_api_key' é a chave do Gemini (nome mantido por
+    # compatibilidade; antes era compartilhada com o OpenRouter).
+    SECRET_KEYS = ('ai_assistant_api_key', 'ai_openrouter_api_key',
+                   'ai_maritaca_api_key', 'dropbox_refresh_token')
 
     # CHAVE PUB:
     _SUPPORTER_PUBLIC_KEY_PEM = (
@@ -246,10 +251,34 @@ class Config:
                 if migrated:
                     self.save()
                 self._supporter_cache = None
+            self._migrate_openrouter_key()
+            self._migrate_ai_model()
             return True
         except Exception as e:
             print(f"Error loading configuration: {e}")
             return False
+
+    def _migrate_openrouter_key(self) -> None:
+        """
+        Versões anteriores usavam um único campo para Gemini e OpenRouter.
+        Se a chave salva ali for do OpenRouter (prefixo sk-or-), move para o
+        campo próprio. A antiga só é apagada depois de a nova ser gravada.
+        """
+        key = self.get_ai_assistant_api_key()
+        if not key.startswith('sk-or-') or self.get_openrouter_api_key():
+            return
+        if set_secret(self.config_dir, 'ai_openrouter_api_key', key):
+            self.set_ai_assistant_api_key('')
+
+    def _migrate_ai_model(self) -> None:
+        """
+        Versões anteriores guardavam um único modelo de IA. Ele pertence ao
+        provedor que estava salvo, então passa a ser o modelo desse provedor.
+        """
+        model = self._config.pop('ai_assistant_model', '')
+        provider = self.get_ai_assistant_provider()
+        if model and not self.get_ai_model_for_provider(provider):
+            self.set_ai_model_for_provider(provider, model)
 
     def get_recent_projects(self) -> list:
         """Get list of recent projects"""
@@ -338,17 +367,49 @@ class Config:
     def set_ai_assistant_provider(self, provider: str) -> None:
         self.set('ai_assistant_provider', provider)
 
+    def get_ai_model_for_provider(self, provider: str) -> str:
+        """Modelo salvo para o provedor (cada um tem o seu)."""
+        return (self.get('ai_models') or {}).get(provider, '')
+
+    def set_ai_model_for_provider(self, provider: str, model: str) -> None:
+        models = dict(self.get('ai_models') or {})
+        models[provider] = model
+        self.set('ai_models', models)
+
+    # Lista de modelos baixada do provedor (ver core/ai_models.py)
+    def get_ai_model_list(self, provider: str) -> list:
+        saved = (self.get('ai_model_lists') or {}).get(provider) or {}
+        models = saved.get('models') or ai_models.FALLBACK_MODELS.get(provider, [])
+        return [m for m in models if m.lower() not in ai_models.RETIRED_MODELS]
+
+    def set_ai_model_list(self, provider: str, models: list) -> None:
+        lists = dict(self.get('ai_model_lists') or {})
+        lists[provider] = {'models': list(models), 'updated_at': int(time.time())}
+        self.set('ai_model_lists', lists)
+
+    def ai_model_list_is_old(self, provider: str) -> bool:
+        saved = (self.get('ai_model_lists') or {}).get(provider) or {}
+        age = time.time() - (saved.get('updated_at') or 0)
+        return not 0 <= age < ai_models.REFRESH_INTERVAL
+
     def get_ai_assistant_model(self) -> str:
-        return self.get('ai_assistant_model', '')
+        """Modelo do provedor selecionado."""
+        return self.get_ai_model_for_provider(self.get_ai_assistant_provider())
 
     def set_ai_assistant_model(self, model: str) -> None:
-        self.set('ai_assistant_model', model)
+        self.set_ai_model_for_provider(self.get_ai_assistant_provider(), model)
 
     def get_ai_assistant_api_key(self) -> str:
         return self.get('ai_assistant_api_key', '')
 
     def set_ai_assistant_api_key(self, api_key: str) -> None:
         self.set('ai_assistant_api_key', api_key)
+
+    def get_openrouter_api_key(self) -> str:
+        return self.get('ai_openrouter_api_key', '')
+
+    def set_openrouter_api_key(self, api_key: str) -> None:
+        self.set('ai_openrouter_api_key', api_key)
 
     def get_maritaca_api_key(self) -> str:
         return self.get('ai_maritaca_api_key', '')
@@ -357,13 +418,17 @@ class Config:
         self.set('ai_maritaca_api_key', api_key)
 
     def get_ai_api_key_for_provider(self, provider: str) -> str:
-        """Chave de API do provedor (Maritaca tem chave própria no secrets.json)."""
+        """Chave de API do provedor (cada um tem a sua no secrets.json)."""
+        if provider == 'openrouter':
+            return self.get_openrouter_api_key()
         if provider == 'maritaca':
             return self.get_maritaca_api_key()
         return self.get_ai_assistant_api_key()
 
     def set_ai_api_key_for_provider(self, provider: str, api_key: str) -> None:
-        if provider == 'maritaca':
+        if provider == 'openrouter':
+            self.set_openrouter_api_key(api_key)
+        elif provider == 'maritaca':
             self.set_maritaca_api_key(api_key)
         else:
             self.set_ai_assistant_api_key(api_key)

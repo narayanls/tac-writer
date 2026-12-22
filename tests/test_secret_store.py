@@ -127,11 +127,70 @@ class ConfigSecretsTests(_TempConfigDirMixin, unittest.TestCase):
 
         self.assertNotIn('ai_maritaca_api_key', self.config_json)
         self.assertEqual(self.secrets_json.get('ai_maritaca_api_key'), 'mk-maritaca')
-        # A chave da Maritaca não sobrescreve a do Gemini/OpenRouter
+        # A chave da Maritaca não sobrescreve a do Gemini
         self.assertEqual(self.secrets_json.get('ai_assistant_api_key'), 'sk-gemini')
         self.assertEqual(config.get_ai_api_key_for_provider('maritaca'), 'mk-maritaca')
         self.assertEqual(config.get_ai_api_key_for_provider('gemini'), 'sk-gemini')
-        self.assertEqual(config.get_ai_api_key_for_provider('openrouter'), 'sk-gemini')
+        # ...e a do Gemini nunca é usada no OpenRouter
+        self.assertEqual(config.get_ai_api_key_for_provider('openrouter'), '')
+
+    def test_openrouter_key_has_own_secret_slot(self):
+        config = Config()
+        config.set_ai_api_key_for_provider('gemini', 'chave-gemini')
+        config.set_ai_api_key_for_provider('openrouter', 'sk-or-v1-abc')
+        config.save()
+
+        self.assertNotIn('ai_openrouter_api_key', self.config_json)
+        self.assertEqual(config.get_ai_api_key_for_provider('gemini'), 'chave-gemini')
+        self.assertEqual(config.get_ai_api_key_for_provider('openrouter'), 'sk-or-v1-abc')
+
+    def test_shared_openrouter_key_is_moved(self):
+        secret_store.set_secret(self.config_dir, 'ai_assistant_api_key', 'sk-or-v1-abc')
+        config = Config()
+        self.assertEqual(config.get_ai_api_key_for_provider('openrouter'), 'sk-or-v1-abc')
+        self.assertEqual(config.get_ai_api_key_for_provider('gemini'), '')
+
+    def test_openrouter_key_in_old_config_json_is_moved(self):
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        (self.config_dir / 'config.json').write_text(
+            json.dumps({'ai_assistant_api_key': 'sk-or-v1-abc'}), encoding='utf-8')
+        config = Config()
+        self.assertEqual(self.secrets_json, {'ai_openrouter_api_key': 'sk-or-v1-abc'})
+        self.assertEqual(config.get_ai_api_key_for_provider('gemini'), '')
+
+    def test_shared_gemini_key_stays_with_gemini(self):
+        secret_store.set_secret(self.config_dir, 'ai_assistant_api_key', 'chave-gemini')
+        config = Config()
+        self.assertEqual(config.get_ai_api_key_for_provider('gemini'), 'chave-gemini')
+        self.assertEqual(config.get_ai_api_key_for_provider('openrouter'), '')
+
+    def test_shared_key_not_lost_if_move_fails(self):
+        secret_store.set_secret(self.config_dir, 'ai_assistant_api_key', 'sk-or-v1-abc')
+        with mock.patch.object(secret_store, '_write_all', side_effect=OSError('disco cheio')):
+            Config()
+        self.assertEqual(Config().get_ai_api_key_for_provider('openrouter'), 'sk-or-v1-abc')
+
+    def test_each_provider_keeps_its_model(self):
+        config = Config()
+        config.set_ai_model_for_provider('gemini', 'gemini-x')
+        config.set_ai_model_for_provider('openrouter', 'openrouter/free')
+        config.set_ai_assistant_provider('openrouter')
+        config.save()
+
+        config = Config()
+        self.assertEqual(config.get_ai_assistant_model(), 'openrouter/free')
+        config.set_ai_assistant_provider('gemini')
+        self.assertEqual(config.get_ai_assistant_model(), 'gemini-x')
+
+    def test_old_single_model_goes_to_saved_provider(self):
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        (self.config_dir / 'config.json').write_text(json.dumps({
+            'ai_assistant_provider': 'openrouter',
+            'ai_assistant_model': 'openrouter/free',
+        }), encoding='utf-8')
+        config = Config()
+        self.assertEqual(config.get_ai_model_for_provider('openrouter'), 'openrouter/free')
+        self.assertEqual(config.get_ai_model_for_provider('gemini'), '')
 
     def test_dropbox_token_via_generic_set_get(self):
         # cloud_sync.py e dialogs.py usam config.get/set direto
